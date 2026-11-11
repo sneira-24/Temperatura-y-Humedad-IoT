@@ -279,10 +279,21 @@ class MqttManager(
 
     /**
      * Envía comando de control para accionar el actuador físico (LED GPIO 2 / Relé)
-     * Trama protocolar: CMD:ACTUADOR:<1|0> con token de seguridad
      */
     fun sendActuatorCommand(enable: Boolean, token: String = "SR_SEC_99") {
         val valInt = if (enable) 1 else 0
+        
+        // Actualización optimista en la UI
+        _telemetriaState.update { 
+            it.copy(
+                actuatorState = enable,
+                lastAckMessage = "Enviando comando ACTUADOR:$valInt...",
+                lastAckTimestamp = System.currentTimeMillis(),
+                isAckError = false
+            )
+        }
+
+        // Envía trama JSON estructurada (Bloque A y C)
         val jsonPayload = JSONObject().apply {
             put("cmd", "ACTUADOR")
             put("val", valInt)
@@ -294,7 +305,6 @@ class MqttManager(
 
     /**
      * Envía comando para ajustar el umbral de temperatura de forma dinámica en el ESP32
-     * Valida en origen que el valor esté entre 10°C y 60°C (Integridad y validación de entradas)
      */
     fun sendSetThresholdCommand(threshold: Double, token: String = "SR_SEC_99") {
         if (threshold < 10.0 || threshold > 60.0) {
@@ -307,6 +317,16 @@ class MqttManager(
                 )
             }
             return
+        }
+
+        // Actualización optimista del umbral local
+        _telemetriaState.update { 
+            it.copy(
+                dynamicThreshold = threshold,
+                lastAckMessage = "Enviando nuevo umbral ${threshold}°C...",
+                lastAckTimestamp = System.currentTimeMillis(),
+                isAckError = false
+            )
         }
 
         val jsonPayload = JSONObject().apply {
@@ -331,7 +351,7 @@ class MqttManager(
     }
 
     /**
-     * Publica la trama de control al tópico de comandos
+     * Publica la trama de control estrictamente al tópico de comandos
      */
     private fun publishCommand(payload: String) {
         scope.launch(Dispatchers.IO) {

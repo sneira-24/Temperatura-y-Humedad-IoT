@@ -1,14 +1,7 @@
 /*
  =========================================================================================
- PROYECTO INTEGRADO IOT - INACAP TI3042
+ PROYECTO IOT INACAP TI3042 - ESP32 BIDIRECCIONAL (CORREGIDO SIN BUCLES)
  DUPLA: Rodrigo Neira / Dupla SR
- MICROCONTROLADOR: ESP32 DevKit v1
- PROTOCOLO: MQTT Bidireccional (App Android <-> ESP32)
- CUMPLIMIENTO DE RÚBRICA TÉCNICA OFICIAL:
-   - Bloque A: Comunicación Bidireccional Serial & Respuesta Física Actuadores (40 pts)
-   - Bloque B: Estabilidad e Integridad de Datos con Validación de Entradas (20 pts)
-   - Bloque C: Seguridad, Tabla de Protocolo y Validación de Token (15 pts)
-   - Bloque D: Estándares ISO 27000/27400 y Mínimo Privilegio (25 pts)
  =========================================================================================
 */
 
@@ -17,274 +10,200 @@
 #include <ArduinoJson.h>
 #include <DHT.h>
 
-// =========================================================================
-// 1. CONFIGURACIÓN DE RED Y MQTT (SEGURIDAD BLOQUE C & D)
-// =========================================================================
-const char* WIFI_SSID     = "sebaneira";       // Red Wi-Fi autorizada
-const char* WIFI_PASSWORD = "12345678";       // Clave de red
+// --- Configuración de Red Wi-Fi ---
+const char* ssid = "sebaneira";
+const char* password = "12345678";
 
-const char* MQTT_SERVER   = "broker.hivemq.com";
-const int   MQTT_PORT     = 1883;
+// --- Configuración MQTT ---
+const char* mqtt_server = "broker.hivemq.com";
+const int mqtt_port = 1883; 
 
-// Tópicos Oficiales de la Dupla:
-// - TOPICO_PUB: Telemetría periódica y confirmaciones ACK (ESP32 -> App)
-// - TOPICO_SUB: Recepción de órdenes de control y comandos (App -> ESP32)
-const char* TOPICO_PUB    = "inacap/ti3042/dupla_SR/rodrigotemp";
-const char* TOPICO_SUB    = "inacap/ti3042/dupla_SR/rodrigocmd";
+// SEPARACIÓN ESTRICTA DE TÓPICOS (EVITA BUCLES INFINITOS):
+// 1. TOPICO_PUB: Solo salida del ESP32 hacia la App (Telemetría y ACKs)
+const char* TOPICO_PUB = "inacap/ti3042/dupla_SR/rodrigotemp";
 
-// Token simple de autorización (Criterio 3.1.1.1 / 3.1.1.3 - Bloque C)
-// Se valida en cada comando entrante antes de accionar hardware.
-const char* TOKEN_AUTORIZADO = "SR_SEC_99";
-
-// =========================================================================
-// 2. CONFIGURACIÓN DE HARDWARE Y ACTUADORES (BLOQUE A)
-// =========================================================================
-#define DHTPIN 4         // Pin GPIO 4 para sensor DHT11
-#define DHTTYPE DHT11
-DHT dht(DHTPIN, DHTTYPE);
-
-#define ACTUADOR_LED_PIN 2 // Pin GPIO 2: Actuador (LED integrado o Relé)
-
-// =========================================================================
-// 3. PARÁMETROS DINÁMICOS Y CONTROL DE TIEMPOS (BLOQUE B)
-// =========================================================================
-// Umbrales dinámicos modificables en tiempo real vía comando
-float temp_limite = 40.0;   // Límite de temperatura en °C (configurable)
-const float HUM_LIMITE = 80.0;   // Límite de humedad en %
-
-// Estado del actuador (control manual o por condición)
-bool estadoActuadorManual = false;
-
-// Temporizadores no bloqueantes
-unsigned long ultimoEnvio = 0;
-const unsigned long INTERVALO_ENVIO = 3000; // 3 segundos (evita saturación de broker)
+// 2. TOPICO_CMD: Solo entrada de órdenes desde la App hacia el ESP32
+const char* TOPICO_CMD = "inacap/ti3042/dupla_SR/rodrigocmd";
 
 WiFiClient espClient;
 PubSubClient client(espClient);
 
-// =========================================================================
-// 4. FUNCIONES DE CONECTIVIDAD WI-FI
-// =========================================================================
+// --- Configuración del Sensor DHT11 y LED ---
+#define DHTPIN 4     // Pin GPIO conectado al DHT11
+#define DHTTYPE DHT11
+DHT dht(DHTPIN, DHTTYPE);
+
+#define LED_PIN 2    // Pin del LED (GPIO 2)
+
+// --- Variables de Control y Umbrales ---
+float TEMP_LIMITE = 40.0;       // Umbral dinámico modificable por la App
+const float HUM_LIMITE = 80.0;  // Umbral fijo de humedad
+
+bool controlManualActivo = false; // true = controlado por app, false = automático por sensor
+bool estadoLedManual = false;
+
+// --- Control de Tiempos no bloqueante ---
+unsigned long ultimoEnvio = 0;
+const unsigned long INTERVALO = 3000; // 3 segundos
+
 void setup_wifi() {
   delay(10);
   Serial.println();
-  Serial.printf("[WIFI] Conectando a red: %s\n", WIFI_SSID);
+  Serial.print("[WiFi] Conectando a ");
+  Serial.println(ssid);
 
   WiFi.mode(WIFI_STA);
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  WiFi.begin(ssid, password);
 
-  int intentos = 0;
-  while (WiFi.status() != WL_CONNECTED && intentos < 30) {
+  while (WiFi.status() != WL_CONNECTED) {
     delay(500);
     Serial.print(".");
-    intentos++;
   }
 
-  if (WiFi.status() == WL_CONNECTED) {
-    Serial.println("\n[WIFI] ¡Conexión establecida!");
-    Serial.printf("[WIFI] Dirección IP: %s | MAC: %s\n", 
-                  WiFi.localIP().toString().c_str(), 
-                  WiFi.macAddress().c_str());
-  } else {
-    Serial.println("\n[WIFI] Reintentando conexión...");
-  }
+  Serial.println("\n[WiFi] Conectado!");
+  Serial.print("[WiFi] IP: ");
+  Serial.println(WiFi.localIP());
 }
 
 // =========================================================================
-// 5. RECEPCIÓN Y EJECUCIÓN DE COMANDOS (BLOQUE A, B Y C)
-// App -> ESP32: Recibe orden, valida integridad, ejecuta en hardware y responde ACK
+// FUNCIÓN CALLBACK: PROCESA EXCLUSIVAMENTE COMANDOS DE LA APP
 // =========================================================================
 void callback(char* topic, byte* payload, unsigned int length) {
-  // Convertir payload a String seguro
-  char mensaje[256];
-  if (length >= sizeof(mensaje)) {
-    Serial.println("[ERR] Trama excede longitud máxima permitida.");
-    client.publish(TOPICO_PUB, "ERR:PAYLOAD_TOO_LARGE");
+  // SEGURIDAD ANTI-BUCLE 1: Solo procesar mensajes que vengan de TOPICO_CMD
+  if (strcmp(topic, TOPICO_CMD) != 0) {
     return;
   }
+
+  char mensaje[128];
+  if (length >= sizeof(mensaje)) return;
   memcpy(mensaje, payload, length);
   mensaje[length] = '\0';
 
-  Serial.printf("\n[RX CMD] Recibido en [%s]: %s\n", topic, mensaje);
+  Serial.printf("[RX COMANDO] %s\n", mensaje);
 
-  // Parseo e integridad de trama JSON (Criterio 3.1.1.2)
-  StaticJsonDocument<256> doc;
-  DeserializationError error = deserializeJson(doc, mensaje);
-
-  if (error) {
-    Serial.printf("[ERR] JSON corrupto o incompleto: %s\n", error.c_str());
-    client.publish(TOPICO_PUB, "ERR:INVALID_JSON_FRAME");
+  // Deserializar JSON del comando
+  StaticJsonDocument<128> doc;
+  DeserializationError err = deserializeJson(doc, mensaje);
+  if (err) {
+    Serial.println("[ERR] Trama no es JSON válido.");
     return;
   }
 
-  // Validación de Token de Seguridad (Criterio 3.1.1.3 - Bloque C)
-  const char* tokenRecibido = doc["token"] | "";
-  if (strcmp(tokenRecibido, TOKEN_AUTORIZADO) != 0) {
-    Serial.println("[SEC] Token de autorización inválido o ausente.");
-    client.publish(TOPICO_PUB, "ERR:AUTH_INVALID");
-    return;
-  }
+  const char* cmd = doc["cmd"] | "";
 
-  const char* comando = doc["cmd"] | "";
+  // 1. COMANDO ACTUADOR
+  if (strcmp(cmd, "ACTUADOR") == 0) {
+    int val = doc["val"] | 0;
+    controlManualActivo = true;
+    estadoLedManual = (val == 1);
 
-  // -----------------------------------------------------------------------
-  // COMANDO 1: CMD:ACTUADOR (Encender / Apagar LED GPIO 2 o Relé)
-  // -----------------------------------------------------------------------
-  if (strcmp(comando, "ACTUADOR") == 0) {
-    int valor = doc["val"] | -1;
-
-    // Validación de entrada segura (0 o 1)
-    if (valor == 1) {
-      estadoActuadorManual = true;
-      digitalWrite(ACTUADOR_LED_PIN, HIGH); // Respuesta física inmediata (3.1.2.6)
-      Serial.println("[ACT] Actuador GPIO 2 ENCENDIDO por orden de la App.");
-      
-      // Respuesta de confirmación en la misma sesión (Criterio 3.1.2.4)
+    // Aplicar al hardware físico inmediatamente
+    digitalWrite(LED_PIN, estadoLedManual ? HIGH : LOW);
+    
+    // Responder confirmación ACK hacia TOPICO_PUB (la app lo recibe)
+    if (val == 1) {
       client.publish(TOPICO_PUB, "ACK:ACTUADOR:1");
-    } else if (valor == 0) {
-      estadoActuadorManual = false;
-      digitalWrite(ACTUADOR_LED_PIN, LOW); // Respuesta física inmediata (3.1.2.6)
-      Serial.println("[ACT] Actuador GPIO 2 APAGADO por orden de la App.");
-      
+      Serial.println("[ACTUADOR] Encendido manual confirmado.");
+    } else {
       client.publish(TOPICO_PUB, "ACK:ACTUADOR:0");
-    } else {
-      Serial.println("[ERR] Parámetro de actuador inválido (debe ser 0 o 1).");
-      client.publish(TOPICO_PUB, "ERR:INVALID_PARAM_VAL");
+      Serial.println("[ACTUADOR] Apagado manual confirmado.");
     }
   }
 
-  // -----------------------------------------------------------------------
-  // COMANDO 2: CMD:SET_UMBRAL (Configuración de Umbral Dinámico)
-  // -----------------------------------------------------------------------
-  else if (strcmp(comando, "SET_UMBRAL") == 0) {
-    float nuevoUmbral = doc["val"] | -999.0;
+  // 2. COMANDO SET_UMBRAL
+  else if (strcmp(cmd, "SET_UMBRAL") == 0) {
+    float nuevoUmbral = doc["val"] | -1.0;
 
-    // Validación de límites seguros: rango entre 10.0°C y 60.0°C (Criterio 3.1.3.9)
+    // Validación de límites seguros (10 a 60 °C)
     if (nuevoUmbral >= 10.0 && nuevoUmbral <= 60.0) {
-      temp_limite = nuevoUmbral;
-      Serial.printf("[CFG] Nuevo umbral de temperatura establecido en: %.1f °C\n", temp_limite);
+      TEMP_LIMITE = nuevoUmbral;
       
-      char respAck[64];
-      snprintf(respAck, sizeof(respAck), "ACK:SET_UMBRAL:%.1f", temp_limite);
-      client.publish(TOPICO_PUB, respAck);
+      char ackBuf[48];
+      snprintf(ackBuf, sizeof(ackBuf), "ACK:SET_UMBRAL:%.1f", TEMP_LIMITE);
+      client.publish(TOPICO_PUB, ackBuf);
+      Serial.printf("[UMBRAL] Nuevo umbral asignado: %.1f °C\n", TEMP_LIMITE);
     } else {
-      Serial.printf("[ERR] Umbral %.1f fuera de rango seguro (10 - 60°C).\n", nuevoUmbral);
       client.publish(TOPICO_PUB, "ERR:OUT_OF_RANGE");
+      Serial.printf("[UMBRAL] Valor %.1f fuera de rango (10-60°C)\n", nuevoUmbral);
     }
-  }
-
-  // -----------------------------------------------------------------------
-  // COMANDO 3: CMD:PING (Verificación de disponibilidad de enlace)
-  // -----------------------------------------------------------------------
-  else if (strcmp(comando, "PING") == 0) {
-    Serial.println("[PING] Comprobación de latencia recibida.");
-    client.publish(TOPICO_PUB, "ACK:PONG");
-  }
-
-  // Comando no reconocido
-  else {
-    Serial.printf("[ERR] Comando desconocido: %s\n", comando);
-    client.publish(TOPICO_PUB, "ERR:UNKNOWN_COMMAND");
   }
 }
 
-// =========================================================================
-// 6. GESTIÓN DE RECONEXIÓN MQTT Y SUSCRIPCIÓN BIDIRECCIONAL
-// =========================================================================
 void reconnect() {
   while (!client.connected()) {
-    if (WiFi.status() != WL_CONNECTED) {
-      setup_wifi();
-    }
-
-    Serial.print("[MQTT] Conectando a HiveMQ...");
-    String clientId = "ESP32_SR_Node_" + String((uint32_t)ESP.getEfuseMac(), HEX);
+    Serial.print("[MQTT] Conectando...");
+    String clientId = "ESP32_SR_" + String((uint32_t)ESP.getEfuseMac(), HEX);
 
     if (client.connect(clientId.c_str())) {
-      Serial.println(" ¡Conectado!");
+      Serial.println(" Conectado!");
 
-      // Suscribirse al tópico de comandos para escuchar a la App (Criterio 3.1.2.5)
-      client.subscribe(TOPICO_SUB);
-      Serial.printf("[MQTT] Escuchando comandos en: %s\n", TOPICO_SUB);
-      Serial.printf("[MQTT] Publicando telemetría en: %s\n", TOPICO_PUB);
+      // SEGURIDAD ANTI-BUCLE 2:
+      // SUSCRIBIRSE ÚNICAMENTE A TOPICO_CMD.
+      // NUNCA suscribirse a TOPICO_PUB para evitar auto-retroalimentación.
+      client.subscribe(TOPICO_CMD);
+      Serial.printf("[MQTT] Escuchando comandos en: %s\n", TOPICO_CMD);
     } else {
-      Serial.printf(" Falló (rc=%d). Reintentando en 3 segundos...\n", client.state());
+      Serial.printf(" Falló (rc=%d), reintentando en 3s...\n", client.state());
       delay(3000);
     }
   }
 }
 
-// =========================================================================
-// 7. SETUP
-// =========================================================================
 void setup() {
   Serial.begin(115200);
-  
-  // Configuración del actuador como salida y apagado inicial
-  pinMode(ACTUADOR_LED_PIN, OUTPUT);
-  digitalWrite(ACTUADOR_LED_PIN, LOW);
+
+  pinMode(LED_PIN, OUTPUT);
+  digitalWrite(LED_PIN, LOW);
 
   dht.begin();
   setup_wifi();
 
-  client.setServer(MQTT_SERVER, MQTT_PORT);
-  client.setCallback(callback); // Asigna la función de recepción de órdenes
-  client.setBufferSize(256);
+  client.setServer(mqtt_server, mqtt_port);
+  client.setCallback(callback); // Asigna la función de comandos
 }
 
-// =========================================================================
-// 8. LOOP PRINCIPAL (NO BLOQUEANTE, GESTIONA ENVÍO Y RECEPCIÓN)
-// =========================================================================
 void loop() {
   if (!client.connected()) {
     reconnect();
   }
-  // Mantiene la escucha activa para procesar comandos entrantes inmediatamente
-  client.loop();
+  client.loop(); // Escucha comandos sin bloquear
 
-  // Envío periódico de telemetría (cada 3 segundos)
-  if (millis() - ultimoEnvio >= INTERVALO_ENVIO) {
+  // Envío de telemetría cada 3 segundos
+  if (millis() - ultimoEnvio >= INTERVALO) {
     ultimoEnvio = millis();
 
-    // 1. Lectura de magnitud física real con DHT11 (Criterio 3.1.2.6)
-    float hum  = dht.readHumidity();
+    float hum = dht.readHumidity();
     float temp = dht.readTemperature();
 
-    // Verificación de integridad del sensor
     if (isnan(hum) || isnan(temp)) {
-      Serial.println("[SENSOR] Error al leer DHT11. Omitiendo paquete corrupto.");
+      Serial.println("[DHT11] Error al leer sensor.");
       return;
     }
 
-    // 2. Evaluación de Alerta física basada en umbrales dinámicos
-    bool condicionAlerta = (temp > temp_limite) || (hum > HUM_LIMITE);
+    // Condición de alerta según umbral actual
+    bool enAlerta = (temp > TEMP_LIMITE) || (hum > HUM_LIMITE);
 
-    // Si no está forzado por control manual de la app, el LED responde a la alerta
-    if (!estadoActuadorManual) {
-      digitalWrite(ACTUADOR_LED_PIN, condicionAlerta ? HIGH : LOW);
+    // Si el usuario no ha forzado manualmente el actuador desde la app,
+    // el LED responde automáticamente a la condición de alerta
+    if (!controlManualActivo) {
+      digitalWrite(LED_PIN, enAlerta ? HIGH : LOW);
     }
-    bool estadoFisicoActuador = digitalRead(ACTUADOR_LED_PIN) == HIGH;
 
-    // 3. Empaquetado en JSON estructurado (Criterio 3.1.1.2)
+    bool estadoFisicoLed = digitalRead(LED_PIN) == HIGH;
+
+    // Construcción limpia del JSON de telemetría
     StaticJsonDocument<192> doc;
     doc["temp"]   = round(temp * 10.0) / 10.0;
     doc["hum"]    = round(hum * 10.0) / 10.0;
-    doc["st"]     = condicionAlerta ? "alerta" : "normal";
-    doc["act"]    = estadoFisicoActuador ? 1 : 0;
-    doc["u_temp"] = temp_limite;
-    doc["ts"]     = millis();
+    doc["st"]     = enAlerta ? "alerta" : "normal";
+    doc["act"]    = estadoFisicoLed ? 1 : 0;
+    doc["u_temp"] = TEMP_LIMITE;
 
     char payload[192];
     serializeJson(doc, payload);
 
-    // 4. Publicación hacia la App Android
-    boolean pubOk = client.publish(TOPICO_PUB, payload);
-
-    if (pubOk) {
-      Serial.printf("[TX TELEMETRIA] -> %s | Actuador: %s\n", 
-                    payload, estadoFisicoActuador ? "ON" : "OFF");
-    } else {
-      Serial.println("[ERR] Error al publicar paquete de telemetría.");
-    }
+    client.publish(TOPICO_PUB, payload);
+    Serial.printf("[PUB] %s | LED: %s | Umbral: %.1f°C\n", 
+                  payload, estadoFisicoLed ? "ON" : "OFF", TEMP_LIMITE);
   }
 }
