@@ -126,6 +126,14 @@ class TelemetriaViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     /**
+     * Envía instrucción para configurar el umbral de humedad en el firmware
+     */
+    fun sendHumidityThresholdCommand(threshold: Double) {
+        val token = _authToken.value
+        mqttManager.sendSetHumidityThresholdCommand(threshold = threshold, token = token)
+    }
+
+    /**
      * Envía verificación de conectividad PING
      */
     fun sendPingCommand() {

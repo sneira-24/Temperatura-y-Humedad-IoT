@@ -172,7 +172,7 @@ fun TarjetaTelemetria(
                             letterSpacing = 1.1.sp
                         )
                         Text(
-                            text = "Límites: Temp > 40°C · Hum > 80%",
+                            text = "Límites: Temp > ${String.format(Locale.US, "%.1f", state.dynamicThreshold)}°C · Hum > ${String.format(Locale.US, "%.0f", state.dynamicHumidityThreshold)}%",
                             style = MaterialTheme.typography.labelSmall,
                             fontSize = 10.sp,
                             color = if (isAlert) Color(0xFFF87171) else MaterialTheme.colorScheme.outline
@@ -195,8 +195,8 @@ fun TarjetaTelemetria(
                     valueText = if (state.hasReceivedData) String.format(Locale.US, "%.1f", state.temp) else "--.-",
                     unit = "°C",
                     icon = Icons.Filled.Thermostat,
-                    accentColor = if (state.temp > TEMP_LIMITE) Color(0xFFEF4444) else Color(0xFFF97316),
-                    isExceeded = state.hasReceivedData && state.temp > TEMP_LIMITE,
+                    accentColor = if (state.temp > state.dynamicThreshold) Color(0xFFEF4444) else Color(0xFFF97316),
+                    isExceeded = state.hasReceivedData && state.temp > state.dynamicThreshold,
                     isAlert = isAlert,
                     testTag = "card_temperatura",
                     modifier = Modifier.weight(1f)
@@ -208,8 +208,8 @@ fun TarjetaTelemetria(
                     valueText = if (state.hasReceivedData) String.format(Locale.US, "%.1f", state.hum) else "--.-",
                     unit = "%",
                     icon = Icons.Filled.WaterDrop,
-                    accentColor = if (state.hum > HUM_LIMITE) Color(0xFFEF4444) else Color(0xFF06B6D4),
-                    isExceeded = state.hasReceivedData && state.hum > HUM_LIMITE,
+                    accentColor = if (state.hum > state.dynamicHumidityThreshold) Color(0xFFEF4444) else Color(0xFF06B6D4),
+                    isExceeded = state.hasReceivedData && state.hum > state.dynamicHumidityThreshold,
                     isAlert = isAlert,
                     testTag = "card_humedad",
                     modifier = Modifier.weight(1f)

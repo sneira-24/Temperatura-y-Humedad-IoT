@@ -190,12 +190,18 @@ class MqttManager(
         _telemetriaState.update { current ->
             var updatedActuator = current.actuatorState
             var updatedThreshold = current.dynamicThreshold
+            var updatedHumThreshold = current.dynamicHumidityThreshold
 
             if (ackString.contains("ACTUADOR:1")) {
                 updatedActuator = true
             } else if (ackString.contains("ACTUADOR:0")) {
                 updatedActuator = false
-            } else if (ackString.startsWith("ACK:SET_UMBRAL:")) {
+            } else if (ackString.startsWith("ACK:SET_UMBRAL_HUM:")) {
+                val parts = ackString.split(":")
+                if (parts.size >= 3) {
+                    parts[2].toDoubleOrNull()?.let { updatedHumThreshold = it }
+                }
+            } else if (ackString.startsWith("ACK:SET_UMBRAL:") || ackString.startsWith("ACK:SET_UMBRAL_TEMP:")) {
                 val parts = ackString.split(":")
                 if (parts.size >= 3) {
                     parts[2].toDoubleOrNull()?.let { updatedThreshold = it }
@@ -207,7 +213,8 @@ class MqttManager(
                 lastAckTimestamp = ts,
                 isAckError = isError,
                 actuatorState = updatedActuator,
-                dynamicThreshold = updatedThreshold
+                dynamicThreshold = updatedThreshold,
+                dynamicHumidityThreshold = updatedHumThreshold
             )
         }
         Log.i(TAG, "Confirmación procesada: $ackString")
@@ -227,13 +234,18 @@ class MqttManager(
             if (json.has("u_temp")) {
                 updatedThreshold = json.optDouble("u_temp", current.dynamicThreshold)
             }
+            var updatedHumThreshold = current.dynamicHumidityThreshold
+            if (json.has("u_hum")) {
+                updatedHumThreshold = json.optDouble("u_hum", current.dynamicHumidityThreshold)
+            }
 
             current.copy(
                 lastAckMessage = ackMsg,
                 lastAckTimestamp = ts,
                 isAckError = isError,
                 actuatorState = updatedActuator,
-                dynamicThreshold = updatedThreshold
+                dynamicThreshold = updatedThreshold,
+                dynamicHumidityThreshold = updatedHumThreshold
             )
         }
         Log.i(TAG, "ACK JSON procesado: $ackMsg")
@@ -251,9 +263,10 @@ class MqttManager(
             val st = if (json.has("st")) json.optString("st", "desconocido") else "desconocido"
             val timestamp = System.currentTimeMillis()
 
-            // Actuador y umbral dinámico si el ESP32 los incluye en la telemetría
+            // Actuador y umbrales dinámicos si el ESP32 los incluye en la telemetría
             val actReported = if (json.has("act")) json.optInt("act", 0) == 1 else null
             val uTempReported = if (json.has("u_temp")) json.optDouble("u_temp", 40.0) else null
+            val uHumReported = if (json.has("u_hum")) json.optDouble("u_hum", 80.0) else null
 
             _telemetriaState.update { current ->
                 current.copy(
@@ -264,7 +277,8 @@ class MqttManager(
                     rawJson = rawJson,
                     totalMensajesRecibidos = current.totalMensajesRecibidos + 1,
                     actuatorState = actReported ?: current.actuatorState,
-                    dynamicThreshold = uTempReported ?: current.dynamicThreshold
+                    dynamicThreshold = uTempReported ?: current.dynamicThreshold,
+                    dynamicHumidityThreshold = uHumReported ?: current.dynamicHumidityThreshold
                 )
             }
             Log.d(TAG, "Telemetría emitida: temp=$temp, hum=$hum, st=$st, act=$actReported")
@@ -331,6 +345,41 @@ class MqttManager(
 
         val jsonPayload = JSONObject().apply {
             put("cmd", "SET_UMBRAL")
+            put("val", threshold)
+            put("token", token)
+        }.toString()
+
+        publishCommand(jsonPayload)
+    }
+
+    /**
+     * Envía comando para ajustar el umbral de humedad de forma dinámica en el ESP32
+     */
+    fun sendSetHumidityThresholdCommand(threshold: Double, token: String = "SR_SEC_99") {
+        if (threshold < 20.0 || threshold > 95.0) {
+            Log.w(TAG, "Umbral de humedad fuera de rango seguro: $threshold (debe ser entre 20.0 y 95.0)")
+            _telemetriaState.update {
+                it.copy(
+                    lastAckMessage = "ERR:OUT_OF_RANGE (Humedad permitida: 20% - 95%)",
+                    lastAckTimestamp = System.currentTimeMillis(),
+                    isAckError = true
+                )
+            }
+            return
+        }
+
+        // Actualización optimista del umbral local de humedad
+        _telemetriaState.update { 
+            it.copy(
+                dynamicHumidityThreshold = threshold,
+                lastAckMessage = "Enviando nuevo umbral humedad ${threshold}%...",
+                lastAckTimestamp = System.currentTimeMillis(),
+                isAckError = false
+            )
+        }
+
+        val jsonPayload = JSONObject().apply {
+            put("cmd", "SET_UMBRAL_HUM")
             put("val", threshold)
             put("token", token)
         }.toString()

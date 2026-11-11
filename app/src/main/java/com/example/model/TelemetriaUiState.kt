@@ -39,7 +39,8 @@ data class TelemetriaUiState(
     val totalMensajesRecibidos: Int = 0,
     // Control Bidireccional (Bloque A)
     val actuatorState: Boolean = false,      // Estado del actuador (LED GPIO 2 / Relé)
-    val dynamicThreshold: Double = 40.0,    // Umbral dinámico recibido del ESP32
+    val dynamicThreshold: Double = 40.0,    // Umbral dinámico temperatura (°C)
+    val dynamicHumidityThreshold: Double = 80.0, // Umbral dinámico humedad (%)
     val lastAckMessage: String = "",         // Última confirmación recibida (ACK / ERR)
     val lastAckTimestamp: Long = 0L,
     val isAckError: Boolean = false,

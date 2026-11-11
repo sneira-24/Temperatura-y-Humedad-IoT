@@ -111,7 +111,7 @@ class MainActivity : ComponentActivity() {
                         onUpdateTopic = { viewModel.updateTopic(it) },
                         onSendActuator = { viewModel.sendActuatorCommand(it) },
                         onSendThreshold = { viewModel.sendThresholdCommand(it) },
-                        onUpdateToken = { viewModel.updateAuthToken(it) },
+                        onSendHumidityThreshold = { viewModel.sendHumidityThresholdCommand(it) },
                         onSendNormal = { viewModel.sendTestNormal() },
                         onSendAlert = { viewModel.sendTestAlerta() },
                         onToggleAutoSimulation = { viewModel.toggleAutoSimulation() },
@@ -133,7 +133,7 @@ fun TelemetriaMainScreen(
     onUpdateTopic: (String) -> Unit,
     onSendActuator: (Boolean) -> Unit,
     onSendThreshold: (Double) -> Unit,
-    onUpdateToken: (String) -> Unit,
+    onSendHumidityThreshold: (Double) -> Unit,
     onSendNormal: () -> Unit,
     onSendAlert: () -> Unit,
     onToggleAutoSimulation: () -> Unit,
@@ -163,7 +163,7 @@ fun TelemetriaMainScreen(
                     state = screenState.telemetria,
                     onSendActuator = onSendActuator,
                     onSendThreshold = onSendThreshold,
-                    onUpdateToken = onUpdateToken
+                    onSendHumidityThreshold = onSendHumidityThreshold
                 )
             }
 

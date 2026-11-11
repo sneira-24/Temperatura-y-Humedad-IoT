@@ -15,29 +15,27 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Send
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.filled.Thermostat
+import androidx.compose.material.icons.filled.WaterDrop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -46,35 +44,45 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.TelemetriaUiState
 import java.util.Locale
 
 /**
- * Panel de Control Bidireccional App <-> ESP32 (Bloque A, B, C y D)
- * - Envío de instrucciones al microcontrolador (CMD:ACTUADOR y CMD:SET_UMBRAL)
+ * Panel de Control Bidireccional App <-> ESP32
+ * - Control directo del actuador físico (LED GPIO 2 / Relé)
+ * - Ajuste dinámico de umbrales de Temperatura y Humedad mediante Slider o Entrada Manual
  * - Confirmación inmediata en la misma sesión (ACK / ERR)
- * - Protección criptográfica de credenciales mediante Android KeyStore (ISO 27000)
  */
 @Composable
 fun BidirectionalControlCard(
     state: TelemetriaUiState,
     onSendActuator: (Boolean) -> Unit,
     onSendThreshold: (Double) -> Unit,
-    onUpdateToken: (String) -> Unit,
+    onSendHumidityThreshold: (Double) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var thresholdSliderValue by remember(state.dynamicThreshold) {
+    // Estado para Umbral de Temperatura (Slider y campo de texto manual)
+    var tempSliderValue by remember(state.dynamicThreshold) {
         mutableFloatStateOf(state.dynamicThreshold.toFloat())
     }
-    var showTokenDialog by remember { mutableStateOf(false) }
-    var tokenInput by remember(state.authToken) { mutableStateOf(state.authToken) }
+    var tempTextInput by remember(state.dynamicThreshold) {
+        mutableStateOf(String.format(Locale.US, "%.1f", state.dynamicThreshold))
+    }
+
+    // Estado para Umbral de Humedad (Slider y campo de texto manual)
+    var humSliderValue by remember(state.dynamicHumidityThreshold) {
+        mutableFloatStateOf(state.dynamicHumidityThreshold.toFloat())
+    }
+    var humTextInput by remember(state.dynamicHumidityThreshold) {
+        mutableStateOf(String.format(Locale.US, "%.0f", state.dynamicHumidityThreshold))
+    }
 
     Card(
         modifier = modifier
@@ -92,74 +100,34 @@ fun BidirectionalControlCard(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Cabecera: Control Bidireccional y Token Cifrado
+            // Cabecera limpia sin el chip SR_SEC_99
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.PowerSettingsNew,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Text(
-                        text = "Control Bidireccional (App ↔ ESP32)",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                // Token de Seguridad Keystore
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier.testTag("chip_token_seguro")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Key,
-                            contentDescription = "Token",
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(12.dp)
-                        )
-                        Text(
-                            text = state.authToken,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                        IconButton(
-                            onClick = { showTokenDialog = true },
-                            modifier = Modifier.size(16.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Tune,
-                                contentDescription = "Editar Token",
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.size(12.dp)
-                            )
-                        }
-                    }
-                }
+                Icon(
+                    imageVector = Icons.Filled.PowerSettingsNew,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+                Text(
+                    text = "Control Bidireccional (App ↔ ESP32)",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
             }
 
             Text(
-                text = "Envía órdenes de control al ESP32 por el tópico '${state.commandTopic}' y recibe respuestas ACK de confirmación en la misma sesión.",
+                text = "Envía órdenes de control al ESP32 por '${state.commandTopic}' y recibe respuestas ACK de confirmación en la misma sesión.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
+            // =========================================================================
             // 1. Control del Actuador Físico (LED GPIO 2 / Relé)
+            // =========================================================================
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
@@ -185,7 +153,7 @@ fun BidirectionalControlCard(
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
-                                text = "Actuador (LED GPIO 2 / Relé):",
+                                text = "Actuador (LED GPIO 2):",
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -196,7 +164,7 @@ fun BidirectionalControlCard(
                             color = if (state.actuatorState) Color(0xFF0284C7) else Color(0xFF475569)
                         ) {
                             Text(
-                                text = if (state.actuatorState) "ACTIVO" else "INACTIVO",
+                                text = if (state.actuatorState) "ACTIVO (ON)" else "INACTIVO (OFF)",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = Color.White,
@@ -219,7 +187,7 @@ fun BidirectionalControlCard(
                                 contentColor = Color.White
                             )
                         ) {
-                            Text("Encender (CMD:1)", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text("Encender", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
 
                         OutlinedButton(
@@ -228,13 +196,15 @@ fun BidirectionalControlCard(
                                 .weight(1f)
                                 .testTag("btn_apagar_actuador")
                         ) {
-                            Text("Apagar (CMD:0)", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text("Apagar", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
             }
 
-            // 2. Configuración de Umbral Dinámico (Validación de entrada 10°C - 60°C)
+            // =========================================================================
+            // 2. Umbral de Temperatura (Slider + Entrada Manual)
+            // =========================================================================
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
@@ -242,47 +212,77 @@ fun BidirectionalControlCard(
             ) {
                 Column(
                     modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Thermostat,
+                                contentDescription = null,
+                                tint = Color(0xFFF97316),
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Umbral Alerta Temperatura",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                         Text(
-                            text = "Ajustar Umbral Temp (CMD:SET_UMBRAL):",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "${String.format(Locale.US, "%.1f", thresholdSliderValue)} °C",
-                            style = MaterialTheme.typography.labelMedium,
+                            text = "Activo: ${String.format(Locale.US, "%.1f", state.dynamicThreshold)} °C",
+                            style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary
                         )
                     }
 
+                    // Slider de Temperatura
                     Slider(
-                        value = thresholdSliderValue,
-                        onValueChange = { thresholdSliderValue = it },
+                        value = tempSliderValue,
+                        onValueChange = {
+                            tempSliderValue = it
+                            tempTextInput = String.format(Locale.US, "%.1f", it)
+                        },
                         valueRange = 10f..60f,
                         steps = 50,
-                        modifier = Modifier.fillMaxWidth().testTag("slider_umbral")
+                        modifier = Modifier.fillMaxWidth().testTag("slider_umbral_temp")
                     )
 
+                    // Fila con Entrada Manual y Botón Aplicar
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            text = "Rango seguro: 10 a 60 °C",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        OutlinedTextField(
+                            value = tempTextInput,
+                            onValueChange = { input ->
+                                tempTextInput = input
+                                val parsed = input.toDoubleOrNull()
+                                if (parsed != null && parsed in 10.0..60.0) {
+                                    tempSliderValue = parsed.toFloat()
+                                }
+                            },
+                            label = { Text("Ingresar °C (10-60)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.weight(1f).testTag("input_manual_temp")
                         )
+
                         FilledTonalButton(
-                            onClick = { onSendThreshold(Math.round(thresholdSliderValue * 10.0) / 10.0) },
-                            modifier = Modifier.testTag("btn_enviar_umbral")
+                            onClick = {
+                                val valueToSend = tempTextInput.toDoubleOrNull() ?: tempSliderValue.toDouble()
+                                val clamped = valueToSend.coerceIn(10.0, 60.0)
+                                onSendThreshold(Math.round(clamped * 10.0) / 10.0)
+                            },
+                            modifier = Modifier.testTag("btn_enviar_umbral_temp")
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Send,
@@ -290,13 +290,109 @@ fun BidirectionalControlCard(
                                 modifier = Modifier.size(14.dp)
                             )
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Enviar Umbral", fontSize = 11.sp)
+                            Text("Aplicar °C", fontSize = 11.sp)
                         }
                     }
                 }
             }
 
-            // 3. Confirmación Inmediata de Respuesta ACK / ERR (Bloque A y B)
+            // =========================================================================
+            // 3. Umbral de Humedad (Slider + Entrada Manual)
+            // =========================================================================
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.WaterDrop,
+                                contentDescription = null,
+                                tint = Color(0xFF06B6D4),
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Umbral Alerta Humedad",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Text(
+                            text = "Activo: ${String.format(Locale.US, "%.0f", state.dynamicHumidityThreshold)} %",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+
+                    // Slider de Humedad
+                    Slider(
+                        value = humSliderValue,
+                        onValueChange = {
+                            humSliderValue = it
+                            humTextInput = String.format(Locale.US, "%.0f", it)
+                        },
+                        valueRange = 20f..95f,
+                        steps = 75,
+                        modifier = Modifier.fillMaxWidth().testTag("slider_umbral_hum")
+                    )
+
+                    // Fila con Entrada Manual y Botón Aplicar
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = humTextInput,
+                            onValueChange = { input ->
+                                humTextInput = input
+                                val parsed = input.toDoubleOrNull()
+                                if (parsed != null && parsed in 20.0..95.0) {
+                                    humSliderValue = parsed.toFloat()
+                                }
+                            },
+                            label = { Text("Ingresar % (20-95)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.weight(1f).testTag("input_manual_hum")
+                        )
+
+                        FilledTonalButton(
+                            onClick = {
+                                val valueToSend = humTextInput.toDoubleOrNull() ?: humSliderValue.toDouble()
+                                val clamped = valueToSend.coerceIn(20.0, 95.0)
+                                onSendHumidityThreshold(Math.round(clamped * 10.0) / 10.0)
+                            },
+                            modifier = Modifier.testTag("btn_enviar_umbral_hum")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Send,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Aplicar %", fontSize = 11.sp)
+                        }
+                    }
+                }
+            }
+
+            // =========================================================================
+            // 4. Confirmación Inmediata de Respuesta ACK / ERR (Bloque A y B)
+            // =========================================================================
             if (state.lastAckMessage.isNotEmpty()) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
@@ -337,43 +433,5 @@ fun BidirectionalControlCard(
                 }
             }
         }
-    }
-
-    // Diálogo para editar Token de Seguridad protegido con KeyStore (ISO 27000)
-    if (showTokenDialog) {
-        AlertDialog(
-            onDismissRequest = { showTokenDialog = false },
-            title = { Text("Token de Seguridad (ISO 27000)") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "El token viaja en cada comando y es verificado por el ESP32. Se almacena localmente mediante cifrado AES-256 en Android KeyStore.",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    OutlinedTextField(
-                        value = tokenInput,
-                        onValueChange = { tokenInput = it },
-                        label = { Text("Token de Autorización") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onUpdateToken(tokenInput)
-                        showTokenDialog = false
-                    }
-                ) {
-                    Text("Guardar en KeyStore")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showTokenDialog = false }) {
-                    Text("Cancelar")
-                }
-            }
-        )
     }
 }
