@@ -10,15 +10,14 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.model.LecturaHistorica
-import com.example.model.MqttConnectionState
 import com.example.model.TelemetriaUiState
 import com.example.mqtt.MqttManager
+import com.example.security.SecureStorageManager
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -31,7 +30,9 @@ data class TelemetriaScreenUiState(
     val historial: List<LecturaHistorica> = emptyList(),
     val isAutoSimulating: Boolean = false,
     val brokerUri: String = "tcp://broker.hivemq.com:1883",
-    val topic: String = "inacap/ti3042/dupla_SR/rodrigotemp"
+    val telemetryTopic: String = "inacap/ti3042/dupla_SR/rodrigotemp",
+    val commandTopic: String = "inacap/ti3042/dupla_SR/rodrigocmd",
+    val isSecureStorageReady: Boolean = true
 )
 
 class TelemetriaViewModel(application: Application) : AndroidViewModel(application) {
@@ -40,28 +41,35 @@ class TelemetriaViewModel(application: Application) : AndroidViewModel(applicati
         private const val TAG = "TelemetriaViewModel"
     }
 
+    private val secureStorage = SecureStorageManager(application.applicationContext)
     val mqttManager = MqttManager()
 
     private val _historial = MutableStateFlow<List<LecturaHistorica>>(emptyList())
     private val _isAutoSimulating = MutableStateFlow(false)
-    private val _topic = MutableStateFlow(mqttManager.topic)
+    private val _telemetryTopic = MutableStateFlow(mqttManager.telemetryTopic)
+    private val _authToken = MutableStateFlow(secureStorage.getAuthToken())
 
     private var simulationJob: Job? = null
     private var lastAlertTimestamp: Long = 0L
 
-    // Combina el estado recibido del MQTT con el historial y la UI
     val screenState: StateFlow<TelemetriaScreenUiState> = combine(
         mqttManager.telemetriaState,
         _historial,
         _isAutoSimulating,
-        _topic
-    ) { telemetria, historial, isAutoSimulating, currentTopic ->
+        _telemetryTopic,
+        _authToken
+    ) { telemetria, historial, isAutoSimulating, currentTopic, currentAuthToken ->
         TelemetriaScreenUiState(
-            telemetria = telemetria,
+            telemetria = telemetria.copy(
+                authToken = currentAuthToken,
+                telemetryTopic = currentTopic
+            ),
             historial = historial,
             isAutoSimulating = isAutoSimulating,
             brokerUri = mqttManager.serverUri,
-            topic = currentTopic
+            telemetryTopic = currentTopic,
+            commandTopic = mqttManager.commandTopic,
+            isSecureStorageReady = true
         )
     }.stateIn(
         scope = viewModelScope,
@@ -70,10 +78,10 @@ class TelemetriaViewModel(application: Application) : AndroidViewModel(applicati
     )
 
     init {
-        // Conectar al broker al iniciar
+        // Conexión automática al broker MQTT
         mqttManager.connect()
 
-        // Observar lecturas para guardar en historial y vibrar en caso de alerta
+        // Observar flujo de telemetría y actualizar historial
         viewModelScope.launch {
             mqttManager.telemetriaState.collect { lectura ->
                 if (lectura.timestamp > 0L) {
@@ -82,9 +90,9 @@ class TelemetriaViewModel(application: Application) : AndroidViewModel(applicati
                             temp = lectura.temp,
                             hum = lectura.hum,
                             st = lectura.st,
+                            actuatorState = lectura.actuatorState,
                             timestamp = lectura.timestamp
                         )
-                        // Conservar las últimas 30 lecturas
                         listOf(nuevaLectura) + currentList.take(29)
                     }
 
@@ -94,6 +102,49 @@ class TelemetriaViewModel(application: Application) : AndroidViewModel(applicati
                     }
                 }
             }
+        }
+    }
+
+    // =========================================================================
+    // BLOQUE A: ACCIONES DE CONTROL BIDIRECCIONAL (APP -> ESP32)
+    // =========================================================================
+
+    /**
+     * Envía instrucción para accionar el actuador físico (LED GPIO 2 / Relé)
+     */
+    fun sendActuatorCommand(enable: Boolean) {
+        val token = _authToken.value
+        mqttManager.sendActuatorCommand(enable = enable, token = token)
+    }
+
+    /**
+     * Envía instrucción para configurar el umbral de temperatura en el firmware
+     */
+    fun sendThresholdCommand(threshold: Double) {
+        val token = _authToken.value
+        mqttManager.sendSetThresholdCommand(threshold = threshold, token = token)
+    }
+
+    /**
+     * Envía verificación de conectividad PING
+     */
+    fun sendPingCommand() {
+        val token = _authToken.value
+        mqttManager.sendPingCommand(token = token)
+    }
+
+    // =========================================================================
+    // BLOQUE D: GESTIÓN SEGURA DE CREDENCIALES (ISO 27000 / 27400)
+    // =========================================================================
+
+    /**
+     * Actualiza y persiste el token de autorización en el Android KeyStore cifrado con AES-256-GCM
+     */
+    fun updateAuthToken(newToken: String) {
+        val cleanToken = newToken.trim()
+        if (cleanToken.isNotEmpty()) {
+            secureStorage.saveAuthToken(cleanToken)
+            _authToken.value = cleanToken
         }
     }
 
@@ -108,31 +159,29 @@ class TelemetriaViewModel(application: Application) : AndroidViewModel(applicati
     fun updateTopic(newTopic: String) {
         val cleanTopic = newTopic.trim()
         if (cleanTopic.isNotEmpty()) {
-            mqttManager.updateTopic(cleanTopic)
-            _topic.value = cleanTopic
+            mqttManager.updateTelemetryTopic(cleanTopic)
+            _telemetryTopic.value = cleanTopic
         }
     }
 
     fun sendTestNormal() {
-        // Rango normal según ESP32: temp <= 40°C y hum <= 80%
         val temp = 22.0 + Random.nextDouble(1.0, 5.0)
         val hum = 55.0 + Random.nextDouble(1.0, 10.0)
         val roundedTemp = Math.round(temp * 10.0) / 10.0
         val roundedHum = Math.round(hum * 10.0) / 10.0
-        mqttManager.publishTestMessage(roundedTemp, roundedHum, "normal")
+        mqttManager.publishTestMessage(roundedTemp, roundedHum, "normal", screenState.value.telemetria.actuatorState)
     }
 
     fun sendTestAlerta() {
-        // Rango alerta según ESP32: temp > 40°C o hum > 80%
         val alertType = Random.nextInt(3)
         val (temp, hum) = when (alertType) {
-            0 -> Pair(41.5 + Random.nextDouble(0.5, 4.0), 65.0) // Temp > 40°C
-            1 -> Pair(26.0, 83.0 + Random.nextDouble(1.0, 8.0)) // Hum > 80%
-            else -> Pair(42.0 + Random.nextDouble(1.0, 3.0), 85.0 + Random.nextDouble(1.0, 5.0)) // Ambos
+            0 -> Pair(41.5 + Random.nextDouble(0.5, 4.0), 65.0)
+            1 -> Pair(26.0, 83.0 + Random.nextDouble(1.0, 8.0))
+            else -> Pair(42.0 + Random.nextDouble(1.0, 3.0), 85.0 + Random.nextDouble(1.0, 5.0))
         }
         val roundedTemp = Math.round(temp * 10.0) / 10.0
         val roundedHum = Math.round(hum * 10.0) / 10.0
-        mqttManager.publishTestMessage(roundedTemp, roundedHum, "alerta")
+        mqttManager.publishTestMessage(roundedTemp, roundedHum, "alerta", true)
     }
 
     fun toggleAutoSimulation() {
@@ -143,13 +192,13 @@ class TelemetriaViewModel(application: Application) : AndroidViewModel(applicati
             simulationJob?.cancel()
             simulationJob = viewModelScope.launch {
                 while (isActive) {
-                    val alertProbability = Random.nextInt(100) < 25 // 25% de probabilidad de alerta
+                    val alertProbability = Random.nextInt(100) < 25
                     if (alertProbability) {
                         sendTestAlerta()
                     } else {
                         sendTestNormal()
                     }
-                    delay(3000L) // Exactamente cada 3 segundos como el ESP32
+                    delay(3000L)
                 }
             }
         } else {

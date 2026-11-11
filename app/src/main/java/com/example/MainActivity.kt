@@ -5,7 +5,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,40 +12,31 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Sensors
-import androidx.compose.material.icons.filled.SensorsOff
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.model.MqttConnectionState
+import com.example.ui.components.BidirectionalControlCard
 import com.example.ui.components.BrokerConnectionCard
 import com.example.ui.components.HistorialLecturasCard
 import com.example.ui.components.QuickTestingCard
@@ -119,6 +109,9 @@ class MainActivity : ComponentActivity() {
                         screenState = screenState,
                         onReconnect = { viewModel.reconnect() },
                         onUpdateTopic = { viewModel.updateTopic(it) },
+                        onSendActuator = { viewModel.sendActuatorCommand(it) },
+                        onSendThreshold = { viewModel.sendThresholdCommand(it) },
+                        onUpdateToken = { viewModel.updateAuthToken(it) },
                         onSendNormal = { viewModel.sendTestNormal() },
                         onSendAlert = { viewModel.sendTestAlerta() },
                         onToggleAutoSimulation = { viewModel.toggleAutoSimulation() },
@@ -138,6 +131,9 @@ fun TelemetriaMainScreen(
     screenState: TelemetriaScreenUiState,
     onReconnect: () -> Unit,
     onUpdateTopic: (String) -> Unit,
+    onSendActuator: (Boolean) -> Unit,
+    onSendThreshold: (Double) -> Unit,
+    onUpdateToken: (String) -> Unit,
     onSendNormal: () -> Unit,
     onSendAlert: () -> Unit,
     onToggleAutoSimulation: () -> Unit,
@@ -161,7 +157,17 @@ fun TelemetriaMainScreen(
                 TarjetaTelemetria(state = screenState.telemetria)
             }
 
-            // 2. Simulador y probador rápido de paquetes ESP32
+            // 2. Bloque A y C: Control Bidireccional Serial (App -> ESP32)
+            item {
+                BidirectionalControlCard(
+                    state = screenState.telemetria,
+                    onSendActuator = onSendActuator,
+                    onSendThreshold = onSendThreshold,
+                    onUpdateToken = onUpdateToken
+                )
+            }
+
+            // 3. Simulador y probador rápido de paquetes ESP32
             item {
                 QuickTestingCard(
                     isAutoSimulating = screenState.isAutoSimulating,
@@ -171,11 +177,11 @@ fun TelemetriaMainScreen(
                 )
             }
 
-            // 3. Información del Broker y Tópico MQTT
+            // 4. Información del Broker y Tópico MQTT
             item {
                 BrokerConnectionCard(
                     brokerUri = screenState.brokerUri,
-                    topic = screenState.topic,
+                    topic = screenState.telemetryTopic,
                     connectionState = screenState.telemetria.connectionState,
                     totalMessages = screenState.telemetria.totalMensajesRecibidos,
                     rawJson = screenState.telemetria.rawJson,
@@ -184,7 +190,7 @@ fun TelemetriaMainScreen(
                 )
             }
 
-            // 4. Historial de lecturas recibidas
+            // 5. Historial de lecturas recibidas
             item {
                 HistorialLecturasCard(
                     historial = screenState.historial,

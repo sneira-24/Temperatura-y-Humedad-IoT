@@ -38,16 +38,39 @@ class TelemetriaParserTest {
     }
 
     @Test
+    fun testBidirectionalStateAndAck() {
+        val stateWithAck = TelemetriaUiState(
+            actuatorState = true,
+            dynamicThreshold = 35.0,
+            lastAckMessage = "ACK:ACTUADOR:1",
+            lastAckTimestamp = System.currentTimeMillis(),
+            isAckError = false
+        )
+        assertTrue(stateWithAck.actuatorState)
+        assertEquals(35.0, stateWithAck.dynamicThreshold, 0.01)
+        assertEquals("ACK:ACTUADOR:1", stateWithAck.lastAckMessage)
+        assertFalse(stateWithAck.isAckError)
+
+        val stateWithError = TelemetriaUiState(
+            lastAckMessage = "ERR:OUT_OF_RANGE",
+            isAckError = true
+        )
+        assertTrue(stateWithError.isAckError)
+    }
+
+    @Test
     fun testLecturaHistoricaModel() {
         val lectura = LecturaHistorica(
             temp = 22.0,
             hum = 55.0,
             st = "normal",
+            actuatorState = true,
             timestamp = 5000L
         )
         assertEquals(22.0, lectura.temp, 0.001)
         assertEquals(55.0, lectura.hum, 0.001)
         assertEquals("normal", lectura.st)
+        assertTrue(lectura.actuatorState)
         assertFalse(lectura.isAlert)
     }
 }

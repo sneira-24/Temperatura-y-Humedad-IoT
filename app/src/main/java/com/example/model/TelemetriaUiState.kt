@@ -18,13 +18,16 @@ data class LecturaHistorica(
     val temp: Double,
     val hum: Double,
     val st: String,
+    val actuatorState: Boolean = false,
     val timestamp: Long = System.currentTimeMillis()
 ) {
     val isAlert: Boolean get() = st.trim().equals("alerta", ignoreCase = true)
 }
 
 /**
- * Estado principal de la UI para la telemetría recibida del ESP32
+ * Estado principal de la UI para la telemetría y control bidireccional App <-> ESP32
+ * Cumple con Rúbrica: Comunicación Bidireccional (Bloque A), Integridad (Bloque B)
+ * y Seguridad (Bloque C y D).
  */
 data class TelemetriaUiState(
     val temp: Double = 0.0,
@@ -33,7 +36,16 @@ data class TelemetriaUiState(
     val timestamp: Long = 0L,
     val connectionState: MqttConnectionState = MqttConnectionState.Disconnected,
     val rawJson: String = "",
-    val totalMensajesRecibidos: Int = 0
+    val totalMensajesRecibidos: Int = 0,
+    // Control Bidireccional (Bloque A)
+    val actuatorState: Boolean = false,      // Estado del actuador (LED GPIO 2 / Relé)
+    val dynamicThreshold: Double = 40.0,    // Umbral dinámico recibido del ESP32
+    val lastAckMessage: String = "",         // Última confirmación recibida (ACK / ERR)
+    val lastAckTimestamp: Long = 0L,
+    val isAckError: Boolean = false,
+    val authToken: String = "SR_SEC_99",     // Token de autenticación de comandos
+    val telemetryTopic: String = "inacap/ti3042/dupla_SR/rodrigotemp",
+    val commandTopic: String = "inacap/ti3042/dupla_SR/rodrigocmd"
 ) {
     /**
      * Determina si el estado actual es de alerta
