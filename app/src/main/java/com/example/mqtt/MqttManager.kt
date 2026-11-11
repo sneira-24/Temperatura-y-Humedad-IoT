@@ -29,8 +29,10 @@ import java.util.UUID
 class MqttManager(
     private val brokerHost: String = "broker.hivemq.com",
     private val brokerPort: Int = 1883,
-    val topic: String = "inacap/ti3042/dupla_SR/rodrigotemp"
+    initialTopic: String = "inacap/ti3042/dupla_SR/rodrigotemp"
 ) {
+    var topic: String = initialTopic
+        private set
     companion object {
         private const val TAG = "MqttManager"
     }
@@ -214,6 +216,29 @@ class MqttManager(
                 _telemetriaState.update {
                     it.copy(connectionState = MqttConnectionState.Disconnected)
                 }
+            }
+        }
+    }
+
+    /**
+     * Permite cambiar dinámicamente el tópico al que se suscribe la app
+     */
+    fun updateTopic(newTopic: String) {
+        val cleanTopic = newTopic.trim()
+        if (cleanTopic.isEmpty() || cleanTopic == topic) return
+        scope.launch(Dispatchers.IO) {
+            val client = mqttClient
+            if (client != null && client.isConnected) {
+                try {
+                    client.unsubscribe(topic)
+                    Log.i(TAG, "Desuscrito del tópico anterior: $topic")
+                } catch (e: Exception) {
+                    Log.w(TAG, "Error desuscribiendo: ${e.message}")
+                }
+            }
+            topic = cleanTopic
+            if (client != null && client.isConnected) {
+                subscribeToTopic(client)
             }
         }
     }

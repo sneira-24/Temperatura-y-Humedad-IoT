@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Thermostat
 import androidx.compose.material.icons.filled.Warning
@@ -55,10 +56,15 @@ import com.example.model.TelemetriaUiState
 import kotlinx.coroutines.delay
 import java.util.Locale
 
+// Constantes de límites según código ESP32
+private const val TEMP_LIMITE = 40.0
+private const val HUM_LIMITE = 80.0
+
 /**
  * TarjetaTelemetria:
- * - Muestra temperatura y humedad con tarjetas grandes.
+ * - Muestra temperatura y humedad del sensor DHT11 en tarjetas grandes.
  * - Si 'st' es 'alerta', pinta el fondo con acento rojo de alerta.
+ * - Refleja el estado del LED en GPIO 2 del ESP32.
  * - Muestra un texto inferior: "Recibido hace X seg" calculado en tiempo real.
  */
 @Composable
@@ -134,7 +140,7 @@ fun TarjetaTelemetria(
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Cabecera de estado
+            // Cabecera: Identificación del nodo y Badges
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -157,13 +163,21 @@ fun TarjetaTelemetria(
                                 }
                             )
                     )
-                    Text(
-                        text = "ESTADO DEL NODO",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (isAlert) Color(0xFFFCA5A5) else MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.2.sp
-                    )
+                    Column {
+                        Text(
+                            text = "NODO ESP32 · DHT11 (GPIO 4)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isAlert) Color(0xFFFCA5A5) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.1.sp
+                        )
+                        Text(
+                            text = "Límites: Temp > 40°C · Hum > 80%",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 10.sp,
+                            color = if (isAlert) Color(0xFFF87171) else MaterialTheme.colorScheme.outline
+                        )
+                    }
                 }
 
                 // Badge de estado ('normal', 'alerta', etc.)
@@ -181,7 +195,8 @@ fun TarjetaTelemetria(
                     valueText = if (state.hasReceivedData) String.format(Locale.US, "%.1f", state.temp) else "--.-",
                     unit = "°C",
                     icon = Icons.Filled.Thermostat,
-                    accentColor = if (isAlert) Color(0xFFEF4444) else Color(0xFFF97316),
+                    accentColor = if (state.temp > TEMP_LIMITE) Color(0xFFEF4444) else Color(0xFFF97316),
+                    isExceeded = state.hasReceivedData && state.temp > TEMP_LIMITE,
                     isAlert = isAlert,
                     testTag = "card_temperatura",
                     modifier = Modifier.weight(1f)
@@ -193,11 +208,61 @@ fun TarjetaTelemetria(
                     valueText = if (state.hasReceivedData) String.format(Locale.US, "%.1f", state.hum) else "--.-",
                     unit = "%",
                     icon = Icons.Filled.WaterDrop,
-                    accentColor = if (isAlert) Color(0xFFF87171) else Color(0xFF06B6D4),
+                    accentColor = if (state.hum > HUM_LIMITE) Color(0xFFEF4444) else Color(0xFF06B6D4),
+                    isExceeded = state.hasReceivedData && state.hum > HUM_LIMITE,
                     isAlert = isAlert,
                     testTag = "card_humedad",
                     modifier = Modifier.weight(1f)
                 )
+            }
+
+            // Barra de estado del LED de hardware (GPIO 2 en ESP32)
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = if (isAlert) Color(0xFF280707) else MaterialTheme.colorScheme.surface.copy(alpha = 0.5f),
+                border = BorderStroke(
+                    1.dp,
+                    if (isAlert) Color(0xFFEF4444).copy(alpha = 0.4f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Lightbulb,
+                            contentDescription = "LED GPIO 2",
+                            tint = if (isAlert) Color(0xFF38BDF8) else Color(0xFF64748B),
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "LED Físico (GPIO 2):",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (isAlert) Color(0xFFF1F5F9) else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = if (isAlert) Color(0xFF0284C7) else Color(0xFF334155)
+                    ) {
+                        Text(
+                            text = if (isAlert) "ENCENDIDO" else "APAGADO",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                }
             }
 
             // Texto inferior requerido: "Recibido hace X seg" calculado en tiempo real
@@ -222,7 +287,7 @@ fun TarjetaTelemetria(
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = when {
-                            elapsedSeconds == null -> "Esperando primera lectura..."
+                            elapsedSeconds == null -> "Esperando primera lectura del ESP32..."
                             elapsedSeconds == 0L -> "Recibido hace 0 seg"
                             else -> "Recibido hace $elapsedSeconds seg"
                         },
@@ -236,6 +301,17 @@ fun TarjetaTelemetria(
 
             // Banner explicativo si está en alerta
             AnimatedVisibility(visible = isAlert) {
+                val alertaDetalle = when {
+                    state.temp > TEMP_LIMITE && state.hum > HUM_LIMITE ->
+                        "¡Temperatura (>40°C) y Humedad (>80%) excedidas! LED integrado en GPIO 2 encendido."
+                    state.temp > TEMP_LIMITE ->
+                        "¡Temperatura de ${String.format(Locale.US, "%.1f", state.temp)}°C supera límite (40°C)! LED en GPIO 2 encendido."
+                    state.hum > HUM_LIMITE ->
+                        "¡Humedad de ${String.format(Locale.US, "%.1f", state.hum)}% supera límite (80%)! LED en GPIO 2 encendido."
+                    else ->
+                        "Alerta reportada por ESP32. LED en GPIO 2 encendido."
+                }
+
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = Color(0xFFB91C1C).copy(alpha = 0.25f),
@@ -254,7 +330,7 @@ fun TarjetaTelemetria(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Condición de alerta reportada por el ESP32 (st = 'alerta')",
+                            text = alertaDetalle,
                             style = MaterialTheme.typography.bodySmall,
                             color = Color(0xFFFCA5A5),
                             fontWeight = FontWeight.SemiBold
@@ -276,6 +352,7 @@ private fun SensorMetricCard(
     unit: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     accentColor: Color,
+    isExceeded: Boolean,
     isAlert: Boolean,
     testTag: String,
     modifier: Modifier = Modifier
@@ -291,8 +368,8 @@ private fun SensorMetricCard(
             }
         ),
         border = BorderStroke(
-            width = 1.dp,
-            color = if (isAlert) Color(0xFFDC2626).copy(alpha = 0.4f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+            width = if (isExceeded) 1.5.dp else 1.dp,
+            color = if (isExceeded) Color(0xFFEF4444) else if (isAlert) Color(0xFFDC2626).copy(alpha = 0.4f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
         )
     ) {
         Column(
@@ -339,7 +416,7 @@ private fun SensorMetricCard(
                     fontSize = 32.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.SansSerif,
-                    color = if (isAlert) Color(0xFFFFFFFF) else MaterialTheme.colorScheme.onSurface
+                    color = if (isExceeded) Color(0xFFEF4444) else if (isAlert) Color(0xFFFFFFFF) else MaterialTheme.colorScheme.onSurface
                 )
                 Text(
                     text = unit,

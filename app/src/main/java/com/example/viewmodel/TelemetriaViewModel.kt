@@ -44,6 +44,7 @@ class TelemetriaViewModel(application: Application) : AndroidViewModel(applicati
 
     private val _historial = MutableStateFlow<List<LecturaHistorica>>(emptyList())
     private val _isAutoSimulating = MutableStateFlow(false)
+    private val _topic = MutableStateFlow(mqttManager.topic)
 
     private var simulationJob: Job? = null
     private var lastAlertTimestamp: Long = 0L
@@ -52,14 +53,15 @@ class TelemetriaViewModel(application: Application) : AndroidViewModel(applicati
     val screenState: StateFlow<TelemetriaScreenUiState> = combine(
         mqttManager.telemetriaState,
         _historial,
-        _isAutoSimulating
-    ) { telemetria, historial, isAutoSimulating ->
+        _isAutoSimulating,
+        _topic
+    ) { telemetria, historial, isAutoSimulating, currentTopic ->
         TelemetriaScreenUiState(
             telemetria = telemetria,
             historial = historial,
             isAutoSimulating = isAutoSimulating,
             brokerUri = mqttManager.serverUri,
-            topic = mqttManager.topic
+            topic = currentTopic
         )
     }.stateIn(
         scope = viewModelScope,
@@ -103,19 +105,31 @@ class TelemetriaViewModel(application: Application) : AndroidViewModel(applicati
         mqttManager.disconnect()
     }
 
+    fun updateTopic(newTopic: String) {
+        val cleanTopic = newTopic.trim()
+        if (cleanTopic.isNotEmpty()) {
+            mqttManager.updateTopic(cleanTopic)
+            _topic.value = cleanTopic
+        }
+    }
+
     fun sendTestNormal() {
-        // Genera lectura realista en rango normal (20-25°C, 50-65% Hum)
-        val temp = 20.0 + Random.nextDouble(1.0, 6.0)
-        val hum = 50.0 + Random.nextDouble(1.0, 15.0)
+        // Rango normal según ESP32: temp <= 40°C y hum <= 80%
+        val temp = 22.0 + Random.nextDouble(1.0, 5.0)
+        val hum = 55.0 + Random.nextDouble(1.0, 10.0)
         val roundedTemp = Math.round(temp * 10.0) / 10.0
         val roundedHum = Math.round(hum * 10.0) / 10.0
         mqttManager.publishTestMessage(roundedTemp, roundedHum, "normal")
     }
 
     fun sendTestAlerta() {
-        // Genera lectura en rango de alerta (35-42°C, 80-95% Hum)
-        val temp = 35.0 + Random.nextDouble(2.0, 8.0)
-        val hum = 80.0 + Random.nextDouble(2.0, 15.0)
+        // Rango alerta según ESP32: temp > 40°C o hum > 80%
+        val alertType = Random.nextInt(3)
+        val (temp, hum) = when (alertType) {
+            0 -> Pair(41.5 + Random.nextDouble(0.5, 4.0), 65.0) // Temp > 40°C
+            1 -> Pair(26.0, 83.0 + Random.nextDouble(1.0, 8.0)) // Hum > 80%
+            else -> Pair(42.0 + Random.nextDouble(1.0, 3.0), 85.0 + Random.nextDouble(1.0, 5.0)) // Ambos
+        }
         val roundedTemp = Math.round(temp * 10.0) / 10.0
         val roundedHum = Math.round(hum * 10.0) / 10.0
         mqttManager.publishTestMessage(roundedTemp, roundedHum, "alerta")
@@ -135,7 +149,7 @@ class TelemetriaViewModel(application: Application) : AndroidViewModel(applicati
                     } else {
                         sendTestNormal()
                     }
-                    delay(3000L) // Envío periódico cada 3 segundos como un ESP32
+                    delay(3000L) // Exactamente cada 3 segundos como el ESP32
                 }
             }
         } else {

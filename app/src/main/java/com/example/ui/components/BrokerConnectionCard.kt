@@ -1,34 +1,38 @@
 package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.background
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.DeveloperBoard
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Router
-import androidx.compose.material.icons.filled.Sensors
+import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -53,9 +57,12 @@ fun BrokerConnectionCard(
     totalMessages: Int,
     rawJson: String,
     onReconnect: () -> Unit,
+    onUpdateTopic: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var isJsonExpanded by remember { mutableStateOf(false) }
+    var showTopicDialog by remember { mutableStateOf(false) }
+    var customTopicInput by remember(topic) { mutableStateOf(topic) }
 
     Card(
         modifier = modifier
@@ -73,7 +80,7 @@ fun BrokerConnectionCard(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Fila superior: Estado de conexión y botón reconectar
+            // Fila superior: Estado de conexión y badge
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -99,7 +106,7 @@ fun BrokerConnectionCard(
                 ConnectionStateBadge(connectionState = connectionState)
             }
 
-            // Datos de conexión
+            // Datos de conexión y del hardware ESP32
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
@@ -110,7 +117,47 @@ fun BrokerConnectionCard(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     DetailRow(label = "Servidor:", value = brokerUri)
-                    DetailRow(label = "Tópico:", value = topic)
+                    
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Tópico:",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = topic,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            IconButton(
+                                onClick = { showTopicDialog = true },
+                                modifier = Modifier.size(24.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Edit,
+                                    contentDescription = "Editar tópico",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    DetailRow(
+                        label = "Hardware:",
+                        value = "ESP32 (DHT11: GPIO 4 | LED: GPIO 2)"
+                    )
+                    DetailRow(
+                        label = "Red Wi-Fi:",
+                        value = "sebaneira (2.4 GHz)"
+                    )
                     DetailRow(
                         label = "Mensajes:",
                         value = "$totalMessages paquetes recibidos"
@@ -187,6 +234,43 @@ fun BrokerConnectionCard(
                 }
             }
         }
+    }
+
+    // Diálogo para ajustar tópico si se requiere
+    if (showTopicDialog) {
+        AlertDialog(
+            onDismissRequest = { showTopicDialog = false },
+            title = { Text("Configurar Tópico MQTT") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Tópico configurado en el ESP32:",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = customTopicInput,
+                        onValueChange = { customTopicInput = it },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onUpdateTopic(customTopicInput)
+                        showTopicDialog = false
+                    }
+                ) {
+                    Text("Guardar")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showTopicDialog = false }) {
+                    Text("Cancelar")
+                }
+            }
+        )
     }
 }
 

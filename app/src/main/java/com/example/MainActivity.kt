@@ -91,7 +91,7 @@ class MainActivity : ComponentActivity() {
                                         )
                                     }
                                     Text(
-                                        text = "ESP32 · HiveMQ MQTT",
+                                        text = "ESP32 (DHT11) · HiveMQ MQTT",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -118,6 +118,7 @@ class MainActivity : ComponentActivity() {
                     TelemetriaMainScreen(
                         screenState = screenState,
                         onReconnect = { viewModel.reconnect() },
+                        onUpdateTopic = { viewModel.updateTopic(it) },
                         onSendNormal = { viewModel.sendTestNormal() },
                         onSendAlert = { viewModel.sendTestAlerta() },
                         onToggleAutoSimulation = { viewModel.toggleAutoSimulation() },
@@ -136,6 +137,7 @@ class MainActivity : ComponentActivity() {
 fun TelemetriaMainScreen(
     screenState: TelemetriaScreenUiState,
     onReconnect: () -> Unit,
+    onUpdateTopic: (String) -> Unit,
     onSendNormal: () -> Unit,
     onSendAlert: () -> Unit,
     onToggleAutoSimulation: () -> Unit,
@@ -177,7 +179,8 @@ fun TelemetriaMainScreen(
                     connectionState = screenState.telemetria.connectionState,
                     totalMessages = screenState.telemetria.totalMensajesRecibidos,
                     rawJson = screenState.telemetria.rawJson,
-                    onReconnect = onReconnect
+                    onReconnect = onReconnect,
+                    onUpdateTopic = onUpdateTopic
                 )
             }
 
