@@ -2,7 +2,7 @@
 
 **Asignatura:** Proyecto Integrado / Taller IoT TI3042  
 **Institución:** INACAP  
-**Dupla de Trabajo:** Rodrigo Neira & Dupla SR  
+**Dupla de Trabajo:** Sebastián Neira y Rodrigo Rodríguez
 **Microcontrolador:** ESP32 DevKit v1  
 **Broker MQTT:** `broker.hivemq.com:1883`  
 **Tópicos:**
