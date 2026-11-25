@@ -4,7 +4,7 @@
 
 | | |
 |---|---|
-| Integrantes | Sebastián Neira y Rodrigo Rodríguez |
+| Integrantes | Sebastián Neira y Rodrigo Rodriguez (Dupla SR) |
 | Sección | TI3042 (Evaluación Sumativa 3) |
 | Problema que resuelve | Sin supervisión remota en tiempo real y con desconexiones intermitentes de red, los recintos técnicos o cultivos pierden registro de temperatura/humedad y no pueden accionar alertas ni actuadores a distancia sin perder datos. |
 | Qué hace el sistema | Mide temperatura y humedad ambiental con un DHT11 cada 3 s, enciende un actuador físico (LED en GPIO 2) de forma automática o remota desde Android por MQTT, y resiste cortes de Wi-Fi/broker almacenando lecturas en NVS Flash y Room/SQLite. |
@@ -12,7 +12,7 @@
 | Sensores | DHT11 (temperatura y humedad relativa digital) |
 | Actuadores | LED físico integrado en GPIO 2 (indicador/actuador de alerta) |
 | Enlace | Wi-Fi 2.4 GHz + MQTT público (`tcp://broker.hivemq.com:1883`) |
-| Quién hizo qué | Dupla SR (Rodrigo Neira): arquitectura Android (Compose, Room, KeyStore, Paho MQTT), firmware ESP32 (DHT11, NVS Flash, backoff exponencial), pruebas unitarias e integración de hardware. |
+| Quién hizo qué | Dupla SR (Sebastián Neira y Rodrigo Rodriguez): arquitectura Android (Compose, Room, Paho MQTT), firmware ESP32 (DHT11, NVS Flash, backoff exponencial), pruebas unitarias e integración de hardware. |
 
 ## 2. Esquema de conexiones
 
@@ -43,34 +43,33 @@
 
 | Dirección | Comando / Trama | Parámetros | Rango válido | Respuesta |
 |---|---|---|---|---|
-| App → ESP32 | `{"cmd":"SET_UMBRAL","val":35.0,"token":"<TOKEN>"}` | `val` numérico (°C), `token` | `10.0 <= val <= 60.0` | `ACK:SET_UMBRAL:35.0` o `ERR:OUT_OF_RANGE` / `ERR:AUTH_INVALID` |
-| App → ESP32 | `{"cmd":"SET_UMBRAL_HUM","val":75.0,"token":"<TOKEN>"}` | `val` numérico (%), `token` | `20.0 <= val <= 95.0` | `ACK:SET_UMBRAL_HUM:75.0` o `ERR:OUT_OF_RANGE` |
-| App → ESP32 | `{"cmd":"PING","token":"<TOKEN>"}` | `token` String | `token` válido | `ACK:PONG` |
-| App → ESP32 | Comando no registrado (ej. `CMD_INEXISTENTE`) | `cmd`, `token` | N/A | `ERR:UNKNOWN_COMMAND` (no acciona hardware) |
+| App → ESP32 | `{"cmd":"SET_UMBRAL","val":35.0}` | `val` numérico (°C) | `10.0 <= val <= 60.0` | `ACK:SET_UMBRAL:35.0` o `ERR:OUT_OF_RANGE` |
+| App → ESP32 | `{"cmd":"SET_UMBRAL_HUM","val":75.0}` | `val` numérico (%) | `20.0 <= val <= 95.0` | `ACK:SET_UMBRAL_HUM:75.0` o `ERR:OUT_OF_RANGE` |
+| App → ESP32 | `{"cmd":"PING"}` | Ninguno | N/A | `ACK:PONG` |
+| App → ESP32 | Comando no registrado (ej. `CMD_INEXISTENTE`) | `cmd` | N/A | `ERR:UNKNOWN_COMMAND` (no acciona hardware) |
 | ESP32 → App | `{"temp":24.5,"hum":60.0,"st":"normal","act":0,"u_temp":40.0,"u_hum":80.0,"boot":"A1B2C3D4","seq":12,"cached":false}` | `temp`, `hum`, `st`, `act`, `u_temp`, `u_hum`, `boot`, `seq`, `cached` | `temp` ∈ `[-40, 125]` °C, `hum` ∈ `[0, 100]` %, `st` ∈ `{"normal","alerta"}` | La app actualiza tarjetas, registra hora exacta, guarda en Room sin duplicar y vibra en alerta |
 
-**Códigos de error:** `ERR:PAYLOAD_TOO_LARGE`, `ERR:INVALID_JSON`, `ERR:MISSING_CMD`, `ERR:AUTH_INVALID`, `ERR:INVALID_PARAM`, `ERR:OUT_OF_RANGE`, `ERR:UNKNOWN_COMMAND`, `ERR:NO_CONEXION_BROKER`.
+**Códigos de error:** `ERR:PAYLOAD_TOO_LARGE`, `ERR:INVALID_JSON`, `ERR:MISSING_CMD`, `ERR:INVALID_PARAM`, `ERR:OUT_OF_RANGE`, `ERR:UNKNOWN_COMMAND`, `ERR:NO_CONEXION_BROKER`, `ERR:SIN_RESPUESTA_ESP32`.
 
 ## 4. Seguridad
 
 | # | Control | Cómo está aplicado (archivo/línea) | Cómo lo comprobaron |
 |---|---|---|---|
-| 1 | Cifrado en reposo con Android KeyStore AES-256-GCM y provisión sin credenciales por defecto | `app/src/main/java/com/example/security/SecureStorageManager.kt` líneas 42–133 (`ensureMasterKeyExists`, `encrypt`, `saveAuthToken`) y `firmware/esp32_firmware_dupla_sr.ino` líneas 138–164 (`loadOrProvisionCredentials` desde `secrets.h` o NVS Serial) | Verificación por `grep` sin coincidencias de secretos en el repo; prueba con diálogo de token en UI y verificación de retorno `null` si no existe token configurado; pruebas unitarias `testTokenRedactionAndRoomDedupKey` en `TelemetriaParserTest.kt`. |
-| 2 | Autenticación por token en tiempo constante, validación estricta de comandos y redacción en logs | `firmware/esp32_firmware_dupla_sr.ino` líneas 97–107 (`constantTimeEquals`) y líneas 300–380 (`callback`); `app/src/main/java/com/example/mqtt/MqttManager.kt` líneas 153–155 (`redactTokenForLog`) | Envío de comando sin token / token erróneo → ESP32 responde `ERR:AUTH_INVALID` sin alterar umbrales ni GPIO 2; envío de `CMD_INEXISTENTE` → `ERR:UNKNOWN_COMMAND`; envío de `99.0` °C → `ERR:OUT_OF_RANGE`; revisión de Logcat mostrando `"token":"***"`. |
+| 1 | Aislamiento de credenciales Wi-Fi fuera del repositorio | `firmware/esp32_firmware_dupla_sr.ino` (`loadOrProvisionCredentials` desde `secrets.h` ignorado en `.gitignore` o NVS Serial) y `firmware/secrets.example.h` | Verificación por `grep` sin credenciales reales en el repo y arranque con aprovisionamiento por Serial / NVS sin exponer secretos. |
+| 2 | Validación estricta de protocolo, listas blancas de comandos, rangos físicos y anonimización de identificador | `firmware/esp32_firmware_dupla_sr.ino` (`callback`) y `app/src/main/java/com/example/mqtt/MqttManager.kt` (`TelemetryProtocol.parseValidTelemetry`) | Envío de `CMD_INEXISTENTE` → `ERR:UNKNOWN_COMMAND` sin accionar GPIO 2; envío de `99.0` °C → `ERR:OUT_OF_RANGE`; tramas cortadas descartadas sin alterar UI ni actuador. |
 
-**Qué quedaría expuesto sin estos controles:** Sin el token autenticado y la validación en el firmware, cualquier tercero conectado al broker público `broker.hivemq.com:1883` que conociera el tópico `rodrigocmd` podría fijar umbrales falsos para suprimir o forzar alertas del LED GPIO 2, o provocar fallos de comportamiento con tramas malformadas; además, las credenciales Wi-Fi quedarían expuestas en el historial de Git. *(Limitación declarada: al usarse HiveMQ en TCP plano puerto 1883 para la evaluación, el tráfico en tránsito no va cifrado por TLS, por lo que en producción debe migrarse a MQTTS puerto 8883 con credenciales de broker).*
+**Qué quedaría expuesto sin controles adicionales:** Al operar sin autenticación por token sobre el broker público `broker.hivemq.com:1883` y en TCP plano (sin TLS), cualquier tercero que escuche o publique en los tópicos `rodrigotemp` / `rodrigocmd` podría observar la telemetría ambiental o enviar órdenes válidas de cambio de umbral al ESP32. En un despliegue en producción se recomienda incorporar TLS (MQTTS puerto 8883) y autenticación por dispositivo/broker.
 
-**Manejo de credenciales:** En el ESP32, el SSID Wi-Fi, la clave Wi-Fi y el token de sesión se guardan en `firmware/secrets.h` (excluido en `.gitignore`) o se ingresan por consola Serial al primer arranque quedando persistidos en NVS (`iot_sec`); existe `firmware/secrets.example.h` únicamente con valores falsos de ejemplo. En Android, el usuario ingresa el token mediante el diálogo seguro en la app y se almacena cifrado con `AndroidKeyStore` en `SharedPreferences` privadas (`MODE_PRIVATE`).
+**Manejo de credenciales:** En el ESP32, el SSID Wi-Fi y la clave Wi-Fi se guardan en `firmware/secrets.h` (excluido en `.gitignore`) o se ingresan por consola Serial al primer arranque quedando persistidos en NVS (`iot_sec`); existe `firmware/secrets.example.h` únicamente con valores falsos de ejemplo. No se almacenan contraseñas ni tokens en texto plano en el código fuente.
 
-**Alineación con ISO 27000:** Aplicación de mínimo privilegio (el ESP32 solo se suscribe a `rodrigocmd` y nunca a `rodrigotemp`, y rechaza cualquier comando fuera de la tabla permitida), reducción de superficie de ataque (cero credenciales o valores por defecto en el repositorio, redacción de tokens en logs, `ClientId` anonimizado por hash), y uso de criptografía estándar validada (`AES-256-GCM` respaldado por hardware en `AndroidKeyStore`, alineado con ISO/IEC 27001 A.8.24 y A.8.26).
+**Alineación con ISO 27000:** Aplicación de separación de canales (el ESP32 solo se suscribe a `rodrigocmd` y nunca a `rodrigotemp`, y rechaza cualquier comando fuera de la tabla permitida), reducción de exposición de red mediante `ClientId` anonimizado por hash FNV-1a (sin publicar la MAC real del hardware) y eliminación total de credenciales Wi-Fi del repositorio.
 
 ## 5. Datos personales
 
 | Dato | ¿Viaja por el enlace? | ¿Se guarda? ¿Dónde? | Cómo se protege |
 |---|---|---|---|
-| Dirección MAC física del ESP32 (`eFuse MAC`) | No en bruto (solo un hash derivado como `ClientId`) | No | Anonimización mediante hash FNV-1a de 32 bits (`buildAnonymousClientId()` en `esp32_firmware_dupla_sr.ino` líneas 84–95) para evitar identificar el hardware real en el broker público. |
+| Dirección MAC física del ESP32 (`eFuse MAC`) | No en bruto (solo un hash derivado como `ClientId`) | No | Anonimización mediante hash FNV-1a de 32 bits (`buildAnonymousClientId()` en `esp32_firmware_dupla_sr.ino`) para evitar identificar el hardware real en el broker público. |
 | Credenciales Wi-Fi (`SSID` y contraseña) | No | Sí, solo en NVS local del ESP32 (`iot_sec`) o `secrets.h` fuera de Git | Nunca se publican por MQTT ni aparecen en la interfaz Android (`BrokerConnectionCard.kt`). |
-| Token de autorización IoT | Sí, en el campo `token` de tramas en `rodrigocmd` | Sí, cifrado en Android (`AndroidKeyStore`) y NVS local del ESP32 | Cifrado AES-256-GCM en dispositivo, comparación constante en ESP32 y redacción `***` en logs. |
 | Lecturas de temperatura, humedad y estado LED | Sí (telemetría física ambiental) | Sí, temporalmente en NVS del ESP32 (máx. 30) y en Room/SQLite del teléfono (máx. 500) | No se asocian a nombres, cuentas, ubicación GPS ni identidad de personas; el sistema no recolecta datos personales sensibles. |
 
 ## 6. Reconexión y plan de contingencia
@@ -131,24 +130,24 @@
 
 | | |
 |---|---|
-| `minSdk` | `24` (Android 7.0 Nougat) — garantiza compatibilidad nativa estable con `AndroidKeyStore` AES-256-GCM sin hardware legado y cubre >97% del parque Android activo |
+| `minSdk` | `24` (Android 7.0 Nougat) — garantiza compatibilidad estable con Jetpack Compose, Room/SQLite y Paho MQTT cubriendo >97% del parque Android activo |
 | `targetSdk` | `36` (Android 16) |
 | Arquitecturas / ABIs | `armeabi-v7a`, `arm64-v8a`, `x86`, `x86_64` (declaradas en `ndk.abiFilters` de `app/build.gradle.kts`) |
 
 | Dispositivo | Android | Arquitectura | Resultado |
 |---|---|---|---|
-| Emulador Android Studio (Pixel / Streaming Emulator) | Android 14 / 16 (API 34–36) | `x86_64` | Funciona correctamente: telemetría en vivo, control bidireccional, caché Room y KeyStore |
+| Emulador Android Studio (Pixel / Streaming Emulator) | Android 14 / 16 (API 34–36) | `x86_64` | Funciona correctamente: telemetría en vivo, control bidireccional y caché Room |
 | Smartphone Android físico (gama media ARM64) | Android 12–14 (API 31–34) | `arm64-v8a` | Funciona correctamente: enlace con placa física ESP32 por HiveMQ, vibración en alerta y reconexión tras modo avión |
 
 ## 10. Cómo compilar y ejecutar
 
-**Firmware:** Arduino IDE 2.x, placa **DOIT ESP32 DEVKIT V1** (ESP32 Arduino Core 2.x/3.x), librerías `PubSubClient` (2.8), `ArduinoJson` (6.x/7.x) y `DHT sensor library` (1.4.x). Copiar `firmware/secrets.example.h` como `firmware/secrets.h` en la misma carpeta `firmware/` y reemplazar `WIFI_SSID_SECRET`, `WIFI_PASSWORD_SECRET` e `IOT_AUTH_TOKEN_SECRET` antes de compilar y subir (si se omite `secrets.h`, se pueden ingresar por Monitor Serie a `115200` baudios en el primer arranque).
+**Firmware:** Arduino IDE 2.x, placa **DOIT ESP32 DEVKIT V1** (ESP32 Arduino Core 2.x/3.x), librerías `PubSubClient` (2.8), `ArduinoJson` (6.x/7.x) y `DHT sensor library` (1.4.x). Copiar `firmware/secrets.example.h` como `firmware/secrets.h` en la misma carpeta `firmware/` y reemplazar `WIFI_SSID_SECRET` y `WIFI_PASSWORD_SECRET` antes de compilar y subir (si se omite `secrets.h`, se pueden ingresar por Monitor Serie a `115200` baudios en el primer arranque).
 
 **App:** Android Studio Meerkat / Narwhal (AGP `9.1.1`, Kotlin `2.2.10`, JDK 17/21), compilar mediante Gradle (`gradle :app:assembleDebug` y pruebas `gradle :app:testDebugUnitTest`). El APK instalable de entrega se publica en la sección **Releases** del repositorio en GitHub.
 
 **Orden de arranque para la demostración:**
 1. Energizar el ESP32 por USB 5 V y verificar en Monitor Serie (`115200`) la conexión Wi-Fi/MQTT y publicación en `rodrigotemp`.
-2. Abrir la app Android, tocar el ícono de llave en la barra superior e ingresar el mismo token configurado en el ESP32.
+2. Abrir la app Android y confirmar que recibe telemetría en vivo desde el broker MQTT.
 3. Verificar recepción en vivo con hora exacta y ejecutar las pruebas de control (`SET_UMBRAL`, `SET_UMBRAL_HUM` disparando alerta en el LED GPIO 2, `Cmd Inexistente`, `Fuera Rango (99°C)`), desconexión/apagado del ESP32 y modo avión en Android.
 
 ## 11. Qué no funcionó y qué mejoraríamos

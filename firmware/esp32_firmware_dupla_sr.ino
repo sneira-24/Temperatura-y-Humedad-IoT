@@ -1,7 +1,7 @@
 /*
  =========================================================================================
  PROYECTO IOT INACAP TI3042 - ESP32 BIDIRECCIONAL CON BUFFER NVS Y BACKOFF EXPONENCIAL
- DUPLA: Dupla SR (Rodrigo Neira)
+ DUPLA: Dupla SR (Sebastián Neira y Rodrigo Rodriguez)
  Cumplimiento de Criterios:
  - 3.1.1.1 / 3.1.3.9 : Protocolo estructurado con validación estricta y rechazo seguro
  - 3.1.1.2           : Tramas JSON delimitadas y descarte de mensajes corruptos
@@ -44,10 +44,9 @@ DHT dht(DHTPIN, DHTTYPE);
 
 #define LED_PIN 2
 
-// --- Credenciales en memoria (cargadas desde secrets.h o NVS, jamás por defecto) ---
+// --- Credenciales Wi-Fi en memoria (cargadas desde secrets.h o NVS, jamás por defecto) ---
 String cfgSsid = "";
 String cfgPass = "";
-String cfgToken = "";
 
 // --- Variables de Control y Umbrales Dinámicos ---
 float TEMP_LIMITE = 40.0;
@@ -130,20 +129,6 @@ String buildAnonymousClientId() {
   return String(idBuf);
 }
 
-bool constantTimeEquals(const char* a, const char* b) {
-  if (!a || !b) return false;
-  size_t lenA = strlen(a);
-  size_t lenB = strlen(b);
-  size_t maxLen = (lenA > lenB) ? lenA : lenB;
-  volatile uint8_t diff = (lenA != lenB) ? 1 : 0;
-  for (size_t i = 0; i < maxLen; i++) {
-    uint8_t ca = (i < lenA) ? (uint8_t)a[i] : 0;
-    uint8_t cb = (i < lenB) ? (uint8_t)b[i] : 0;
-    diff |= (ca ^ cb);
-  }
-  return diff == 0;
-}
-
 String readSerialLineWithTimeout(const char* prompt, unsigned long timeoutMs) {
   Serial.println(prompt);
   unsigned long start = millis();
@@ -171,28 +156,22 @@ void loadOrProvisionCredentials() {
 #if HAS_BUILD_SECRETS
   cfgSsid = String(WIFI_SSID_SECRET);
   cfgPass = String(WIFI_PASSWORD_SECRET);
-  cfgToken = String(IOT_AUTH_TOKEN_SECRET);
-  // Guardar también en NVS si no existían para resiliencia
   if (cfgSsid.length() > 0) nvsSec.putString("ssid", cfgSsid);
   if (cfgPass.length() > 0) nvsSec.putString("pass", cfgPass);
-  if (cfgToken.length() > 0) nvsSec.putString("token", cfgToken);
-  Serial.println("[SEC] Credenciales cargadas desde secrets.h local (no versionado).");
+  Serial.println("[SEC] Credenciales Wi-Fi cargadas desde secrets.h local (no versionado).");
 #else
   cfgSsid = nvsSec.getString("ssid", "");
   cfgPass = nvsSec.getString("pass", "");
-  cfgToken = nvsSec.getString("token", "");
 
-  if (cfgSsid.length() == 0 || cfgPass.length() == 0 || cfgToken.length() == 0) {
-    Serial.println("\n[SEC] Sin credenciales en NVS ni secrets.h.");
+  if (cfgSsid.length() == 0 || cfgPass.length() == 0) {
+    Serial.println("\n[SEC] Sin credenciales Wi-Fi en NVS ni secrets.h.");
     Serial.println("[SEC] Ingrese credenciales por Serial (15s por campo, no se imprimen secretos):");
-    String s = readSerialLineWithTimeout("1/3 SSID Wi-Fi:", 15000);
-    String p = readSerialLineWithTimeout("2/3 Password Wi-Fi:", 15000);
-    String t = readSerialLineWithTimeout("3/3 Token Sesion IoT:", 15000);
+    String s = readSerialLineWithTimeout("1/2 SSID Wi-Fi:", 15000);
+    String p = readSerialLineWithTimeout("2/2 Password Wi-Fi:", 15000);
     if (s.length() > 0) { cfgSsid = s; nvsSec.putString("ssid", cfgSsid); }
     if (p.length() > 0) { cfgPass = p; nvsSec.putString("pass", cfgPass); }
-    if (t.length() > 0) { cfgToken = t; nvsSec.putString("token", cfgToken); }
   } else {
-    Serial.println("[SEC] Credenciales cargadas desde memoria segura NVS.");
+    Serial.println("[SEC] Credenciales Wi-Fi cargadas desde memoria segura NVS.");
   }
 #endif
   nvsSec.end();
@@ -304,6 +283,8 @@ void callback(char* topic, byte* payload, unsigned int length) {
     return;
   }
 
+  Serial.printf("[RX CMD] Tópico=%s Bytes=%u\n", topic, length);
+
   char mensaje[256];
   if (length == 0 || length >= sizeof(mensaje)) {
     client.publish(TOPICO_PUB, "ERR:PAYLOAD_TOO_LARGE");
@@ -327,14 +308,6 @@ void callback(char* topic, byte* payload, unsigned int length) {
     return;
   }
   const char* cmd = doc["cmd"];
-
-  // Validación obligatoria de token antes de ejecutar cualquier acción
-  const char* rxToken = doc["token"] | "";
-  if (cfgToken.length() == 0 || !constantTimeEquals(rxToken, cfgToken.c_str())) {
-    client.publish(TOPICO_PUB, "ERR:AUTH_INVALID");
-    Serial.println("[SEC] Comando rechazado: token inválido o no configurado.");
-    return;
-  }
 
   // 1. COMANDO SET_UMBRAL (Temperatura: 10.0 a 60.0 °C)
   if (strcmp(cmd, "SET_UMBRAL") == 0) {
@@ -381,8 +354,8 @@ void callback(char* topic, byte* payload, unsigned int length) {
   }
   // 5. COMANDO INEXISTENTE (no acciona nada, responde ERR)
   else {
-    client.publish(TOPICO_PUB, "ERR:UNKNOWN_COMMAND");
-    Serial.printf("[ERR] Comando desconocido rechazado: %s\n", cmd);
+    bool pubOk = client.publish(TOPICO_PUB, "ERR:UNKNOWN_COMMAND");
+    Serial.printf("[ERR] Comando desconocido rechazado: %s (pub=%d)\n", cmd, pubOk ? 1 : 0);
   }
 }
 
@@ -415,8 +388,8 @@ void handleConnectivityNonBlocking() {
         Serial.println("[MQTT] Conectado a HiveMQ!");
         mqttBackoffAttempt = 0;
         nextMqttRetryAt = 0;
-        client.subscribe(TOPICO_CMD);
-        Serial.printf("[MQTT] Suscrito exclusivamente a: %s\n", TOPICO_CMD);
+        bool subOk = client.subscribe(TOPICO_CMD);
+        Serial.printf("[MQTT] Suscrito a %s (ok=%d)\n", TOPICO_CMD, subOk ? 1 : 0);
       } else {
         unsigned long waitMs = computeBackoffMs(mqttBackoffAttempt);
         nextMqttRetryAt = now + waitMs;

@@ -16,28 +16,21 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.PowerSettingsNew
-import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Thermostat
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.WaterDrop
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -51,8 +44,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.TelemetriaUiState
@@ -63,7 +54,6 @@ import java.util.Locale
 /**
  * Panel de Control Bidireccional App <-> ESP32
  * - Ajuste dinámico de umbrales de Temperatura y Humedad (Slider o Entrada Manual sin recorte para probar rechazo en ESP32)
- * - Gestión de Token de sesión en Android KeyStore (sin valores por defecto en el repositorio)
  * - Confirmación inmediata en la misma sesión (ACK / ERR) con hora exacta
  * - Pruebas de protocolo para demostración (Ping, Comando inexistente, Valor fuera de rango)
  */
@@ -72,10 +62,6 @@ import java.util.Locale
 fun BidirectionalControlCard(
     state: TelemetriaUiState,
     pendingSyncCount: Int,
-    showTokenDialog: Boolean,
-    onShowTokenDialogChange: (Boolean) -> Unit,
-    onSaveAuthToken: (String) -> Boolean,
-    onClearAuthToken: () -> Unit,
     onSendThreshold: (Double) -> Unit,
     onSendHumidityThreshold: (Double) -> Unit,
     onSendPing: () -> Unit,
@@ -98,10 +84,6 @@ fun BidirectionalControlCard(
         mutableStateOf(String.format(Locale.US, "%.0f", state.dynamicHumidityThreshold))
     }
     var humFormatError by remember { mutableStateOf(false) }
-
-    var tokenDraft by remember { mutableStateOf("") }
-    var tokenVisible by remember { mutableStateOf(false) }
-    var tokenError by remember { mutableStateOf(false) }
 
     val formattedAckHour = remember(state.lastAckTimestamp) {
         if (state.lastAckTimestamp > 0L) {
@@ -127,40 +109,23 @@ fun BidirectionalControlCard(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Cabecera limpia con botón accesible para configurar Token en KeyStore
+            // Cabecera del panel de control bidireccional
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.PowerSettingsNew,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Text(
-                        text = "Control Bidireccional (App ↔ ESP32)",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                IconButton(
-                    onClick = { onShowTokenDialogChange(true) },
-                    modifier = Modifier.testTag("btn_config_token")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Key,
-                        contentDescription = "Configurar token de sesión",
-                        tint = if (state.isTokenConfigured) Color(0xFF10B981) else Color(0xFFF59E0B)
-                    )
-                }
+                Icon(
+                    imageVector = Icons.Filled.PowerSettingsNew,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+                Text(
+                    text = "Control Bidireccional (App ↔ ESP32)",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
             }
 
             Text(
@@ -168,46 +133,6 @@ fun BidirectionalControlCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-
-            // Aviso si el token aún no fue provisionado (cero credenciales por defecto)
-            if (!state.isTokenConfigured) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = Color(0xFFF59E0B).copy(alpha = 0.14f),
-                    border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.55f)),
-                    modifier = Modifier.fillMaxWidth().testTag("banner_token_pendiente")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Security,
-                                contentDescription = null,
-                                tint = Color(0xFFF59E0B),
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = "Token no configurado en KeyStore. Ingrésalo para autenticar órdenes.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                        TextButton(
-                            onClick = { onShowTokenDialogChange(true) },
-                            modifier = Modifier.testTag("btn_abrir_dialogo_token")
-                        ) {
-                            Text("Configurar", fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
 
             // Indicador de cola SQLite pendiente de sincronización (3.1.2.7)
             if (pendingSyncCount > 0) {
@@ -473,13 +398,32 @@ fun BidirectionalControlCard(
             // 5. Confirmación Inmediata ACK / ERR con Hora Exacta (3.1.2.6)
             // =========================================================================
             if (state.lastAckMessage.isNotEmpty()) {
+                val isPendingWait = !state.isAckError && state.lastAckMessage.startsWith("Enviando")
+                val bannerBgColor = when {
+                    state.isAckError -> Color(0xFF7F1D1D).copy(alpha = 0.2f)
+                    isPendingWait -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                    else -> Color(0xFF065F46).copy(alpha = 0.2f)
+                }
+                val bannerBorderColor = when {
+                    state.isAckError -> Color(0xFFEF4444)
+                    isPendingWait -> MaterialTheme.colorScheme.primary
+                    else -> Color(0xFF10B981)
+                }
+                val bannerTitleColor = when {
+                    state.isAckError -> Color(0xFFFCA5A5)
+                    isPendingWait -> MaterialTheme.colorScheme.primary
+                    else -> Color(0xFF6EE7B7)
+                }
+                val bannerTextColor = when {
+                    state.isAckError -> Color(0xFFFEE2E2)
+                    isPendingWait -> MaterialTheme.colorScheme.onSurface
+                    else -> Color(0xFFD1FAE5)
+                }
+
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = if (state.isAckError) Color(0xFF7F1D1D).copy(alpha = 0.2f) else Color(0xFF065F46).copy(alpha = 0.2f),
-                    border = BorderStroke(
-                        1.dp,
-                        if (state.isAckError) Color(0xFFEF4444) else Color(0xFF10B981)
-                    ),
+                    color = bannerBgColor,
+                    border = BorderStroke(1.dp, bannerBorderColor),
                     modifier = Modifier.fillMaxWidth().testTag("banner_ack_respuesta")
                 ) {
                     Row(
@@ -487,102 +431,43 @@ fun BidirectionalControlCard(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            imageVector = if (state.isAckError) Icons.Filled.ErrorOutline else Icons.Filled.CheckCircle,
+                            imageVector = when {
+                                state.isAckError -> Icons.Filled.ErrorOutline
+                                isPendingWait -> Icons.Filled.Sync
+                                else -> Icons.Filled.CheckCircle
+                            },
                             contentDescription = null,
-                            tint = if (state.isAckError) Color(0xFFEF4444) else Color(0xFF10B981),
+                            tint = bannerBorderColor,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Column {
+                            val titlePrefix = if (isPendingWait) {
+                                "Esperando respuesta del ESP32"
+                            } else {
+                                "Respuesta del ESP32"
+                            }
                             Text(
                                 text = if (formattedAckHour.isNotEmpty()) {
-                                    "Respuesta del ESP32 · $formattedAckHour"
+                                    "$titlePrefix · $formattedAckHour"
                                 } else {
-                                    "Respuesta del ESP32:"
+                                    "$titlePrefix:"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
-                                color = if (state.isAckError) Color(0xFFFCA5A5) else Color(0xFF6EE7B7)
+                                color = bannerTitleColor
                             )
                             Text(
                                 text = state.lastAckMessage,
                                 fontFamily = FontFamily.Monospace,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (state.isAckError) Color(0xFFFEE2E2) else Color(0xFFD1FAE5)
+                                color = bannerTextColor
                             )
                         }
                     }
                 }
             }
         }
-    }
-
-    // Diálogo para ingresar/rotar token de sesión guardado en Android KeyStore AES-256-GCM
-    if (showTokenDialog) {
-        AlertDialog(
-            onDismissRequest = { onShowTokenDialogChange(false) },
-            title = { Text("Token de Sesión (KeyStore AES-256)") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Ingresa el token configurado en tu placa ESP32. Se cifra con hardware KeyStore (sin valores por defecto en el código).",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    OutlinedTextField(
-                        value = tokenDraft,
-                        onValueChange = {
-                            tokenDraft = it
-                            tokenError = false
-                        },
-                        label = { Text("Token de autorización") },
-                        singleLine = true,
-                        isError = tokenError,
-                        visualTransformation = if (tokenVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = {
-                            IconButton(onClick = { tokenVisible = !tokenVisible }) {
-                                Icon(
-                                    imageVector = if (tokenVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                    contentDescription = if (tokenVisible) "Ocultar token" else "Mostrar token"
-                                )
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth().testTag("input_auth_token")
-                    )
-                    if (state.isTokenConfigured) {
-                        TextButton(
-                            onClick = {
-                                onClearAuthToken()
-                                tokenDraft = ""
-                                onShowTokenDialogChange(false)
-                            },
-                            modifier = Modifier.testTag("btn_borrar_token")
-                        ) {
-                            Text("Borrar token almacenado", color = MaterialTheme.colorScheme.error)
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        if (onSaveAuthToken(tokenDraft)) {
-                            tokenDraft = ""
-                            onShowTokenDialogChange(false)
-                        } else {
-                            tokenError = true
-                        }
-                    },
-                    modifier = Modifier.testTag("btn_guardar_token")
-                ) {
-                    Text("Guardar cifrado")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { onShowTokenDialogChange(false) }) {
-                    Text("Cancelar")
-                }
-            }
-        )
     }
 }

@@ -118,14 +118,35 @@ class TelemetriaParserTest {
     }
 
     @Test
-    fun testTokenRedactionAndRoomDedupKey() {
-        val rawCmd = """{"cmd":"ACTUADOR","val":1,"token":"MI_SECRETO_123"}"""
-        val redacted = TelemetryProtocol.redactTokenForLog(rawCmd)
-        assertFalse(redacted.contains("MI_SECRETO_123"))
-        assertTrue(redacted.contains("\"token\":\"***\""))
-
+    fun testRoomDedupKey() {
         val key1 = TelemetriaRepository.buildDedupKey("BOOT1", 42L, 1000L, 25.0, 60.0, "normal")
         val key2 = TelemetriaRepository.buildDedupKey("BOOT1", 42L, 9999L, 25.0, 60.0, "normal")
         assertEquals(key1, key2)
+    }
+
+    @Test
+    fun testPendingAckTimeoutResolution() {
+        val manager = com.example.mqtt.MqttManager()
+        val pendingLabel = "Enviando prueba comando inexistente..."
+
+        // Caso 1: Sigue en 'Enviando...' -> timeout debe marcar error explícito
+        manager.updatePendingAckStatus(pendingLabel, isError = false)
+        val timedOut = manager.resolvePendingAckTimeout(
+            expectedPendingMessage = pendingLabel,
+            timeoutMessage = "ERR:SIN_RESPUESTA_ESP32"
+        )
+        assertTrue(timedOut)
+        assertEquals("ERR:SIN_RESPUESTA_ESP32", manager.telemetriaState.value.lastAckMessage)
+        assertTrue(manager.telemetriaState.value.isAckError)
+
+        // Caso 2: Llegó respuesta real antes del timeout -> no debe sobrescribirse
+        manager.updatePendingAckStatus(pendingLabel, isError = false)
+        manager.updatePendingAckStatus("ERR:UNKNOWN_COMMAND", isError = true)
+        val overwritten = manager.resolvePendingAckTimeout(
+            expectedPendingMessage = pendingLabel,
+            timeoutMessage = "ERR:SIN_RESPUESTA_ESP32"
+        )
+        assertFalse(overwritten)
+        assertEquals("ERR:UNKNOWN_COMMAND", manager.telemetriaState.value.lastAckMessage)
     }
 }

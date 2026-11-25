@@ -2,5 +2,4 @@
     <string name="app_name">Telemetría IoT</string>
     <string name="subtitle_appbar">ESP32 (DHT11) · HiveMQ MQTT</string>
     <string name="cd_reconnect_mqtt">Reconectar MQTT</string>
-    <string name="cd_configure_token">Configurar token de sesión</string>
 </resources>

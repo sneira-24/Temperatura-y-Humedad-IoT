@@ -166,12 +166,6 @@ object TelemetryProtocol {
         }
     }
 
-    /**
-     * Redacta el campo `token` antes de escribir logs para evitar fuga de credenciales (ISO 27000).
-     */
-    fun redactTokenForLog(payload: String): String {
-        return payload.replace(Regex("\"token\"\\s*:\\s*\"[^\"]*\""), "\"token\":\"***\"")
-    }
 }
 
 /**
@@ -592,38 +586,56 @@ class MqttManager(
         }
     }
 
+    /**
+     * Si el estado sigue esperando la respuesta del comando (`expectedPendingMessage`),
+     * lo reemplaza de forma atómica por un mensaje de error por timeout.
+     * Evita sobrescribir una respuesta real (`ACK:` / `ERR:`) que haya llegado antes.
+     */
+    fun resolvePendingAckTimeout(expectedPendingMessage: String, timeoutMessage: String): Boolean {
+        var updated = false
+        _telemetriaState.update { current ->
+            if (current.lastAckMessage == expectedPendingMessage) {
+                updated = true
+                current.copy(
+                    lastAckMessage = timeoutMessage,
+                    lastAckTimestamp = System.currentTimeMillis(),
+                    isAckError = true
+                )
+            } else {
+                current
+            }
+        }
+        return updated
+    }
+
     // =========================================================================
     // CONSTRUCCIÓN Y PUBLICACIÓN DE COMANDOS (APP -> ESP32)
     // =========================================================================
 
-    fun buildThresholdPayload(threshold: Double, token: String): String {
+    fun buildThresholdPayload(threshold: Double): String {
         return JSONObject().apply {
             put("cmd", "SET_UMBRAL")
             put("val", threshold)
-            put("token", token)
         }.toString()
     }
 
-    fun buildHumidityThresholdPayload(threshold: Double, token: String): String {
+    fun buildHumidityThresholdPayload(threshold: Double): String {
         return JSONObject().apply {
             put("cmd", "SET_UMBRAL_HUM")
             put("val", threshold)
-            put("token", token)
         }.toString()
     }
 
-    fun buildPingPayload(token: String): String {
+    fun buildPingPayload(): String {
         return JSONObject().apply {
             put("cmd", "PING")
-            put("token", token)
         }.toString()
     }
 
-    fun buildUnknownCommandTestPayload(token: String): String {
+    fun buildUnknownCommandTestPayload(): String {
         return JSONObject().apply {
             put("cmd", "CMD_INEXISTENTE")
             put("val", 1)
-            put("token", token)
         }.toString()
     }
 
@@ -640,7 +652,7 @@ class MqttManager(
                         qos = 1
                     }
                     client.publish(targetTopic, message)
-                    Log.i(TAG, "[TX CMD] $targetTopic -> ${TelemetryProtocol.redactTokenForLog(payload)}")
+                    Log.i(TAG, "[TX CMD] $targetTopic -> $payload")
                     true
                 } else {
                     false

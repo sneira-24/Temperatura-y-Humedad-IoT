@@ -61,8 +61,7 @@ data class TelemetriaUiState(
     val lastAckMessage: String = "",
     val lastAckTimestamp: Long = 0L,
     val isAckError: Boolean = false,
-    // Seguridad sin credenciales por defecto (3.1.4.11)
-    val isTokenConfigured: Boolean = false,
+    // Tópicos MQTT (Bloque A)
     val telemetryTopic: String = "inacap/ti3042/dupla_SR/rodrigotemp",
     val commandTopic: String = "inacap/ti3042/dupla_SR/rodrigocmd",
     // Reconexión con espera creciente y tope + disponibilidad ESP32 (3.1.1.3)

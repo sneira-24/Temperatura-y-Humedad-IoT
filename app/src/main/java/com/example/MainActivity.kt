@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Sensors
 import androidx.compose.material3.CenterAlignedTopAppBar
@@ -31,12 +30,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -63,7 +58,6 @@ class MainActivity : ComponentActivity() {
         setContent {
             MyApplicationTheme {
                 val screenState by viewModel.screenState.collectAsStateWithLifecycle()
-                var showTokenDialog by rememberSaveable { mutableStateOf(false) }
 
                 Scaffold(
                     modifier = Modifier.fillMaxSize(),
@@ -96,20 +90,6 @@ class MainActivity : ComponentActivity() {
                             },
                             actions = {
                                 IconButton(
-                                    onClick = { showTokenDialog = true },
-                                    modifier = Modifier.testTag("appbar_btn_token")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Key,
-                                        contentDescription = stringResource(id = R.string.cd_configure_token),
-                                        tint = if (screenState.telemetria.isTokenConfigured) {
-                                            Color(0xFF10B981)
-                                        } else {
-                                            Color(0xFFF59E0B)
-                                        }
-                                    )
-                                }
-                                IconButton(
                                     onClick = { viewModel.reconnect() },
                                     modifier = Modifier.testTag("appbar_btn_reconnect")
                                 ) {
@@ -128,10 +108,6 @@ class MainActivity : ComponentActivity() {
                 ) { innerPadding ->
                     TelemetriaMainScreen(
                         screenState = screenState,
-                        showTokenDialog = showTokenDialog,
-                        onShowTokenDialogChange = { showTokenDialog = it },
-                        onSaveAuthToken = { viewModel.updateAuthToken(it) },
-                        onClearAuthToken = { viewModel.clearAuthToken() },
                         onReconnect = { viewModel.reconnect() },
                         onUpdateTopic = { viewModel.updateTopic(it) },
                         onSendThreshold = { viewModel.sendThresholdCommand(it) },
@@ -156,10 +132,6 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun TelemetriaMainScreen(
     screenState: TelemetriaScreenUiState,
-    showTokenDialog: Boolean,
-    onShowTokenDialogChange: (Boolean) -> Unit,
-    onSaveAuthToken: (String) -> Boolean,
-    onClearAuthToken: () -> Unit,
     onReconnect: () -> Unit,
     onUpdateTopic: (String) -> Unit,
     onSendThreshold: (Double) -> Unit,
@@ -193,10 +165,6 @@ fun TelemetriaMainScreen(
                 BidirectionalControlCard(
                     state = screenState.telemetria,
                     pendingSyncCount = screenState.pendingSyncCount,
-                    showTokenDialog = showTokenDialog,
-                    onShowTokenDialogChange = onShowTokenDialogChange,
-                    onSaveAuthToken = onSaveAuthToken,
-                    onClearAuthToken = onClearAuthToken,
                     onSendThreshold = onSendThreshold,
                     onSendHumidityThreshold = onSendHumidityThreshold,
                     onSendPing = onSendPing,
