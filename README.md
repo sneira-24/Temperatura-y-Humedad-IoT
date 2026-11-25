@@ -4,7 +4,7 @@
 
 | | |
 |---|---|
-| Integrantes | Rodrigo Neira · Dupla SR |
+| Integrantes | Sebastián Neira y Rodrigo Rodríguez |
 | Sección | TI3042 (Evaluación Sumativa 3) |
 | Problema que resuelve | Sin supervisión remota en tiempo real y con desconexiones intermitentes de red, los recintos técnicos o cultivos pierden registro de temperatura/humedad y no pueden accionar alertas ni actuadores a distancia sin perder datos. |
 | Qué hace el sistema | Mide temperatura y humedad ambiental con un DHT11 cada 3 s, enciende un actuador físico (LED en GPIO 2) de forma automática o remota desde Android por MQTT, y resiste cortes de Wi-Fi/broker almacenando lecturas en NVS Flash y Room/SQLite. |
