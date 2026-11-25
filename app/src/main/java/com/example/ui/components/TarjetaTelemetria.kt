@@ -314,11 +314,11 @@ fun TarjetaTelemetria(
                         Icon(
                             imageVector = Icons.Filled.Lightbulb,
                             contentDescription = "LED GPIO 2",
-                            tint = if (state.actuatorState || isAlert) Color(0xFF38BDF8) else Color(0xFF64748B),
+                            tint = if (isAlert) Color(0xFF38BDF8) else Color(0xFF64748B),
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = "LED Físico (GPIO 2):",
+                            text = "LED Alerta (GPIO 2):",
                             style = MaterialTheme.typography.bodySmall,
                             color = if (isAlert) Color(0xFFF1F5F9) else MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -326,10 +326,10 @@ fun TarjetaTelemetria(
 
                     Surface(
                         shape = RoundedCornerShape(6.dp),
-                        color = if (state.actuatorState || isAlert) Color(0xFF0284C7) else Color(0xFF334155)
+                        color = if (isAlert) Color(0xFF0284C7) else Color(0xFF334155)
                     ) {
                         Text(
-                            text = if (state.actuatorState || isAlert) "ENCENDIDO" else "APAGADO",
+                            text = if (isAlert) "ENCENDIDO" else "APAGADO",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = Color.White,

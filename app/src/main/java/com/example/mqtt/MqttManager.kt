@@ -596,14 +596,6 @@ class MqttManager(
     // CONSTRUCCIÓN Y PUBLICACIÓN DE COMANDOS (APP -> ESP32)
     // =========================================================================
 
-    fun buildActuatorPayload(enable: Boolean, token: String): String {
-        return JSONObject().apply {
-            put("cmd", "ACTUADOR")
-            put("val", if (enable) 1 else 0)
-            put("token", token)
-        }.toString()
-    }
-
     fun buildThresholdPayload(threshold: Double, token: String): String {
         return JSONObject().apply {
             put("cmd", "SET_UMBRAL")

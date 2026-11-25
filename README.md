@@ -43,8 +43,7 @@
 
 | Dirección | Comando / Trama | Parámetros | Rango válido | Respuesta |
 |---|---|---|---|---|
-| App → ESP32 | `{"cmd":"ACTUADOR","val":1,"token":"<TOKEN>"}` | `val` entero, `token` String | `val` ∈ `{0, 1}`, `token` válido | `ACK:ACTUADOR:1` / `ACK:ACTUADOR:0` o `ERR:INVALID_PARAM` / `ERR:OUT_OF_RANGE` / `ERR:AUTH_INVALID` |
-| App → ESP32 | `{"cmd":"SET_UMBRAL","val":35.0,"token":"<TOKEN>"}` | `val` numérico (°C), `token` | `10.0 <= val <= 60.0` | `ACK:SET_UMBRAL:35.0` o `ERR:OUT_OF_RANGE` |
+| App → ESP32 | `{"cmd":"SET_UMBRAL","val":35.0,"token":"<TOKEN>"}` | `val` numérico (°C), `token` | `10.0 <= val <= 60.0` | `ACK:SET_UMBRAL:35.0` o `ERR:OUT_OF_RANGE` / `ERR:AUTH_INVALID` |
 | App → ESP32 | `{"cmd":"SET_UMBRAL_HUM","val":75.0,"token":"<TOKEN>"}` | `val` numérico (%), `token` | `20.0 <= val <= 95.0` | `ACK:SET_UMBRAL_HUM:75.0` o `ERR:OUT_OF_RANGE` |
 | App → ESP32 | `{"cmd":"PING","token":"<TOKEN>"}` | `token` String | `token` válido | `ACK:PONG` |
 | App → ESP32 | Comando no registrado (ej. `CMD_INEXISTENTE`) | `cmd`, `token` | N/A | `ERR:UNKNOWN_COMMAND` (no acciona hardware) |
@@ -57,9 +56,9 @@
 | # | Control | Cómo está aplicado (archivo/línea) | Cómo lo comprobaron |
 |---|---|---|---|
 | 1 | Cifrado en reposo con Android KeyStore AES-256-GCM y provisión sin credenciales por defecto | `app/src/main/java/com/example/security/SecureStorageManager.kt` líneas 42–133 (`ensureMasterKeyExists`, `encrypt`, `saveAuthToken`) y `firmware/esp32_firmware_dupla_sr.ino` líneas 138–164 (`loadOrProvisionCredentials` desde `secrets.h` o NVS Serial) | Verificación por `grep` sin coincidencias de secretos en el repo; prueba con diálogo de token en UI y verificación de retorno `null` si no existe token configurado; pruebas unitarias `testTokenRedactionAndRoomDedupKey` en `TelemetriaParserTest.kt`. |
-| 2 | Autenticación por token en tiempo constante, validación estricta de comandos y redacción en logs | `firmware/esp32_firmware_dupla_sr.ino` líneas 97–107 (`constantTimeEquals`) y líneas 320–409 (`callback`); `app/src/main/java/com/example/mqtt/MqttManager.kt` líneas 153–155 (`redactTokenForLog`) | Envío de comando sin token / token erróneo → ESP32 responde `ERR:AUTH_INVALID` sin accionar GPIO 2; envío de `CMD_INEXISTENTE` → `ERR:UNKNOWN_COMMAND`; envío de `99.0` °C → `ERR:OUT_OF_RANGE`; revisión de Logcat mostrando `"token":"***"`. |
+| 2 | Autenticación por token en tiempo constante, validación estricta de comandos y redacción en logs | `firmware/esp32_firmware_dupla_sr.ino` líneas 97–107 (`constantTimeEquals`) y líneas 300–380 (`callback`); `app/src/main/java/com/example/mqtt/MqttManager.kt` líneas 153–155 (`redactTokenForLog`) | Envío de comando sin token / token erróneo → ESP32 responde `ERR:AUTH_INVALID` sin alterar umbrales ni GPIO 2; envío de `CMD_INEXISTENTE` → `ERR:UNKNOWN_COMMAND`; envío de `99.0` °C → `ERR:OUT_OF_RANGE`; revisión de Logcat mostrando `"token":"***"`. |
 
-**Qué quedaría expuesto sin estos controles:** Sin el token autenticado y la validación en el firmware, cualquier tercero conectado al broker público `broker.hivemq.com:1883` que conociera el tópico `rodrigocmd` podría encender o apagar el actuador GPIO 2 arbitrariamente, fijar umbrales falsos para suprimir alertas o provocar fallos de memoria/comportamiento con tramas malformadas; además, las credenciales Wi-Fi quedarían expuestas en el historial de Git. *(Limitación declarada: al usarse HiveMQ en TCP plano puerto 1883 para la evaluación, el tráfico en tránsito no va cifrado por TLS, por lo que en producción debe migrarse a MQTTS puerto 8883 con credenciales de broker).*
+**Qué quedaría expuesto sin estos controles:** Sin el token autenticado y la validación en el firmware, cualquier tercero conectado al broker público `broker.hivemq.com:1883` que conociera el tópico `rodrigocmd` podría fijar umbrales falsos para suprimir o forzar alertas del LED GPIO 2, o provocar fallos de comportamiento con tramas malformadas; además, las credenciales Wi-Fi quedarían expuestas en el historial de Git. *(Limitación declarada: al usarse HiveMQ en TCP plano puerto 1883 para la evaluación, el tráfico en tránsito no va cifrado por TLS, por lo que en producción debe migrarse a MQTTS puerto 8883 con credenciales de broker).*
 
 **Manejo de credenciales:** En el ESP32, el SSID Wi-Fi, la clave Wi-Fi y el token de sesión se guardan en `firmware/secrets.h` (excluido en `.gitignore`) o se ingresan por consola Serial al primer arranque quedando persistidos en NVS (`iot_sec`); existe `firmware/secrets.example.h` únicamente con valores falsos de ejemplo. En Android, el usuario ingresa el token mediante el diálogo seguro en la app y se almacena cifrado con `AndroidKeyStore` en `SharedPreferences` privadas (`MODE_PRIVATE`).
 
@@ -88,7 +87,7 @@
 | Sensor entrega datos inválidos | `isnan(temp) \|\| isnan(hum)` en ESP32; `parseValidTelemetry()` en Android | ESP32 descarta la muestra errónea sin publicar ni disparar falsas alertas; Android descarta JSON corrupto/fuera de rango y suma `discardedCorruptCount` | Se recupera en el siguiente ciclo de muestreo (`3 s`) apenas el DHT11 entregue lecturas válidas. |
 | Desconexión prolongada llena buffer del ESP32 | `bufCount == 30` al almacenar en NVS | Aplica política circular FIFO sobrescribiendo la lectura más antigua para preservar las 30 muestras más recientes | Al reconectar MQTT, drena 1 registro cada `250 ms` hasta quedar vacío sin saturar el socket. |
 
-**Estado seguro del actuador:** Con control automático activo (`controlManualActivo == false`), el LED `GPIO 2` enciende solo si la temperatura o humedad superan los umbrales seguros (`40.0 °C` / `80.0 %` por defecto al arranque) y se apaga al volver a rango normal. Ante cualquier comando malformado, no autenticado o fuera de rango (`ACTUADOR` distinto de `0`/`1`), el firmware conserva el estado actual sin accionar el pin físico.
+**Estado seguro del actuador:** El LED `GPIO 2` opera exclusivamente por condición de alerta automática (`evaluarYActualizarLedAlerta()`): se enciende solo cuando la temperatura supera `TEMP_LIMITE`, la humedad supera `HUM_LIMITE` o ambas ocurren simultáneamente, y se apaga al volver a rango normal. Ante cualquier comando malformado, no autenticado o fuera de rango, el firmware conserva los umbrales y estado actual sin accionar el pin físico.
 
 ## 7. Almacenamiento temporal sin conexión
 
@@ -116,7 +115,7 @@
 | ESP32 (`ESP32-WROOM-32D`) | RX activo / Modem-sleep entre tramas | 80.0 | Espressif ESP32-WROOM-32D Datasheet v2.2, §5.2 p. 36 | 95% | 76.00 |
 | Sensor DHT11 | Midiendo (conversión 1-Wire cada 3 s) | 2.5 | Aosong DHT11 Datasheet, §3 (máx. 2.5 mA) | 10% | 0.25 |
 | Sensor DHT11 | Reposo entre lecturas | 0.15 | Aosong DHT11 Datasheet, §3 (standby 100–150 µA) | 90% | 0.14 |
-| Actuador LED GPIO 2 (+ R 1 kΩ @ 3.3 V) | Activo (alerta o encendido manual) | 1.5 | Cálculo óhmico `(3.3 V - 1.8 V) / 1 kΩ` | 20% | 0.30 |
+| Actuador LED GPIO 2 (+ R 1 kΩ @ 3.3 V) | Activo (solo durante alerta térmica/humedad) | 1.5 | Cálculo óhmico `(3.3 V - 1.8 V) / 1 kΩ` | 20% | 0.30 |
 | Regulador AMS1117-3.3 + puente UART | Operación continua DevKit | 5.0 | AMS1117 Datasheet (corriente quiescente típica) | 100% | 5.00 |
 | **Total** | | | | | **93.69 mA** |
 
@@ -126,7 +125,7 @@
 
 **Decisiones para ahorrar energía:** Muestreo acotado a `3 s` online y `5 s` offline (evita transmisiones Wi-Fi innecesarias y desgaste de Flash), lógica 100% no bloqueante sin esperas activas (`delay`), y backoff exponencial hasta `60 s` en desconexiones para reducir uso de radio TX.
 
-**Si el proyecto no va a batería:** El prototipo funciona conectado por **USB 5 V** porque el nodo realiza monitoreo ambiental continuo en punto fijo y requiere mantener la radio Wi-Fi RX activa (`client.loop()`) para recibir órdenes instantáneas `ACTUADOR` desde la app (un modo *deep sleep* impediría responder comandos en tiempo real); por ello el cálculo con batería de 2600 mAh se incluye solo como referencia teórica de respaldo.
+**Si el proyecto no va a batería:** El prototipo funciona conectado por **USB 5 V** porque el nodo realiza monitoreo ambiental continuo en punto fijo y requiere mantener la radio Wi-Fi RX activa (`client.loop()`) para recibir actualizaciones inmediatas de umbrales (`SET_UMBRAL` / `SET_UMBRAL_HUM`) desde la app; por ello el cálculo con batería de 2600 mAh se incluye solo como referencia teórica de respaldo.
 
 ## 9. Compatibilidad
 
@@ -150,7 +149,7 @@
 **Orden de arranque para la demostración:**
 1. Energizar el ESP32 por USB 5 V y verificar en Monitor Serie (`115200`) la conexión Wi-Fi/MQTT y publicación en `rodrigotemp`.
 2. Abrir la app Android, tocar el ícono de llave en la barra superior e ingresar el mismo token configurado en el ESP32.
-3. Verificar recepción en vivo con hora exacta y ejecutar las pruebas de control (`ACTUADOR`, `SET_UMBRAL`, `Cmd Inexistente`, `Fuera Rango (99°C)`), desconexión/apagado del ESP32 y modo avión en Android.
+3. Verificar recepción en vivo con hora exacta y ejecutar las pruebas de control (`SET_UMBRAL`, `SET_UMBRAL_HUM` disparando alerta en el LED GPIO 2, `Cmd Inexistente`, `Fuera Rango (99°C)`), desconexión/apagado del ESP32 y modo avión en Android.
 
 ## 11. Qué no funcionó y qué mejoraríamos
 

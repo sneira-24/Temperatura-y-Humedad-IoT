@@ -17,7 +17,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Send
@@ -27,8 +26,6 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.WaterDrop
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -65,7 +62,6 @@ import java.util.Locale
 
 /**
  * Panel de Control Bidireccional App <-> ESP32
- * - Control directo del actuador físico (LED GPIO 2)
  * - Ajuste dinámico de umbrales de Temperatura y Humedad (Slider o Entrada Manual sin recorte para probar rechazo en ESP32)
  * - Gestión de Token de sesión en Android KeyStore (sin valores por defecto en el repositorio)
  * - Confirmación inmediata en la misma sesión (ACK / ERR) con hora exacta
@@ -80,7 +76,6 @@ fun BidirectionalControlCard(
     onShowTokenDialogChange: (Boolean) -> Unit,
     onSaveAuthToken: (String) -> Boolean,
     onClearAuthToken: () -> Unit,
-    onSendActuator: (Boolean) -> Unit,
     onSendThreshold: (Double) -> Unit,
     onSendHumidityThreshold: (Double) -> Unit,
     onSendPing: () -> Unit,
@@ -169,7 +164,7 @@ fun BidirectionalControlCard(
             }
 
             Text(
-                text = "Envía órdenes al ESP32 por '${state.commandTopic}' y recibe confirmación ACK/ERR con hora exacta.",
+                text = "Ajusta los umbrales de alerta en el ESP32 por '${state.commandTopic}' y recibe confirmación ACK/ERR con hora exacta. El LED (GPIO 2) se enciende solo ante alerta de temperatura, humedad o ambas.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -238,83 +233,6 @@ fun BidirectionalControlCard(
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSecondaryContainer
                         )
-                    }
-                }
-            }
-
-            // =========================================================================
-            // 1. Control del Actuador Físico (LED GPIO 2)
-            // =========================================================================
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Lightbulb,
-                                contentDescription = null,
-                                tint = if (state.actuatorState) Color(0xFF0284C7) else Color(0xFF64748B),
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = "Actuador (LED GPIO 2):",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-
-                        Surface(
-                            shape = RoundedCornerShape(4.dp),
-                            color = if (state.actuatorState) Color(0xFF0284C7) else Color(0xFF475569)
-                        ) {
-                            Text(
-                                text = if (state.actuatorState) "ACTIVO (ON)" else "INACTIVO (OFF)",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            onClick = { onSendActuator(true) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("btn_encender_actuador"),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFF0284C7),
-                                contentColor = Color.White
-                            )
-                        ) {
-                            Text("Encender", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        }
-
-                        OutlinedButton(
-                            onClick = { onSendActuator(false) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("btn_apagar_actuador")
-                        ) {
-                            Text("Apagar", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        }
                     }
                 }
             }

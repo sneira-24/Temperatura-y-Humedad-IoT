@@ -174,16 +174,6 @@ class TelemetriaViewModel(application: Application) : AndroidViewModel(applicati
     // BLOQUE A y D: CONTROL BIDIRECCIONAL + COLA OFFLINE ROOM (3.1.2.5, 3.1.2.7)
     // =========================================================================
 
-    fun sendActuatorCommand(enable: Boolean) {
-        val token = _authToken.value.orEmpty()
-        val payload = mqttManager.buildActuatorPayload(enable = enable, token = token)
-        sendOrQueueCommand(
-            cmdName = if (enable) "ACTUADOR:1" else "ACTUADOR:0",
-            payload = payload,
-            sendingLabel = "Enviando ACTUADOR:${if (enable) 1 else 0}..."
-        )
-    }
-
     /**
      * Envía el umbral sin recortar localmente para permitir que el ESP32 valide
      * y responda ERR:OUT_OF_RANGE si está fuera de 10..60°C (Criterio 3.1.3.9).
@@ -342,7 +332,7 @@ class TelemetriaViewModel(application: Application) : AndroidViewModel(applicati
         val hum = 55.0 + Random.nextDouble(1.0, 10.0)
         val roundedTemp = Math.round(temp * 10.0) / 10.0
         val roundedHum = Math.round(hum * 10.0) / 10.0
-        mqttManager.publishTestMessage(roundedTemp, roundedHum, "normal", screenState.value.telemetria.actuatorState)
+        mqttManager.publishTestMessage(roundedTemp, roundedHum, "normal", false)
     }
 
     fun sendTestAlerta() {

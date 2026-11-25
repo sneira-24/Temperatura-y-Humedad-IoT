@@ -53,8 +53,19 @@ String cfgToken = "";
 float TEMP_LIMITE = 40.0;
 float HUM_LIMITE  = 80.0;
 
-bool controlManualActivo = false;
-bool estadoLedManual = false;
+float ultimaTemp = NAN;
+float ultimaHum  = NAN;
+
+// Evalúa alerta de temperatura, humedad o ambas y acciona el LED GPIO 2 exclusivamente por alerta
+bool evaluarYActualizarLedAlerta() {
+  if (isnan(ultimaTemp) || isnan(ultimaHum)) {
+    digitalWrite(LED_PIN, LOW);
+    return false;
+  }
+  bool enAlerta = (ultimaTemp > TEMP_LIMITE) || (ultimaHum > HUM_LIMITE);
+  digitalWrite(LED_PIN, enAlerta ? HIGH : LOW);
+  return enAlerta;
+}
 
 // --- Identificador de sesión de arranque y secuencia monotónica (deduplicación Room) ---
 char bootId[9] = {0};
@@ -325,29 +336,8 @@ void callback(char* topic, byte* payload, unsigned int length) {
     return;
   }
 
-  // 1. COMANDO ACTUADOR (solo acepta entero 0 o 1)
-  if (strcmp(cmd, "ACTUADOR") == 0) {
-    if (!doc["val"].is<int>()) {
-      client.publish(TOPICO_PUB, "ERR:INVALID_PARAM");
-      Serial.println("[ERR] ACTUADOR requiere val entero (0 o 1).");
-      return;
-    }
-    int val = doc["val"].as<int>();
-    if (val != 0 && val != 1) {
-      client.publish(TOPICO_PUB, "ERR:OUT_OF_RANGE");
-      Serial.printf("[ERR] ACTUADOR valor fuera de rango: %d\n", val);
-      return;
-    }
-
-    controlManualActivo = true;
-    estadoLedManual = (val == 1);
-    digitalWrite(LED_PIN, estadoLedManual ? HIGH : LOW);
-
-    client.publish(TOPICO_PUB, (val == 1) ? "ACK:ACTUADOR:1" : "ACK:ACTUADOR:0");
-    Serial.printf("[ACTUADOR] LED GPIO2 -> %s\n", (val == 1) ? "ON" : "OFF");
-  }
-  // 2. COMANDO SET_UMBRAL (Temperatura: 10.0 a 60.0 °C)
-  else if (strcmp(cmd, "SET_UMBRAL") == 0) {
+  // 1. COMANDO SET_UMBRAL (Temperatura: 10.0 a 60.0 °C)
+  if (strcmp(cmd, "SET_UMBRAL") == 0) {
     if (!(doc["val"].is<float>() || doc["val"].is<double>() || doc["val"].is<int>())) {
       client.publish(TOPICO_PUB, "ERR:INVALID_PARAM");
       return;
@@ -359,12 +349,13 @@ void callback(char* topic, byte* payload, unsigned int length) {
       return;
     }
     TEMP_LIMITE = nuevoUmbral;
+    evaluarYActualizarLedAlerta();
     char ackBuf[48];
     snprintf(ackBuf, sizeof(ackBuf), "ACK:SET_UMBRAL:%.1f", TEMP_LIMITE);
     client.publish(TOPICO_PUB, ackBuf);
     Serial.printf("[UMBRAL TEMP] Actualizado: %.1f C\n", TEMP_LIMITE);
   }
-  // 3. COMANDO SET_UMBRAL_HUM (Humedad: 20.0 a 95.0 %)
+  // 2. COMANDO SET_UMBRAL_HUM (Humedad: 20.0 a 95.0 %)
   else if (strcmp(cmd, "SET_UMBRAL_HUM") == 0) {
     if (!(doc["val"].is<float>() || doc["val"].is<double>() || doc["val"].is<int>())) {
       client.publish(TOPICO_PUB, "ERR:INVALID_PARAM");
@@ -377,6 +368,7 @@ void callback(char* topic, byte* payload, unsigned int length) {
       return;
     }
     HUM_LIMITE = nuevoUmbralHum;
+    evaluarYActualizarLedAlerta();
     char ackBuf[48];
     snprintf(ackBuf, sizeof(ackBuf), "ACK:SET_UMBRAL_HUM:%.1f", HUM_LIMITE);
     client.publish(TOPICO_PUB, ackBuf);
@@ -489,11 +481,12 @@ void loop() {
       return;
     }
 
-    bool enAlerta = (temp > TEMP_LIMITE) || (hum > HUM_LIMITE);
-    if (!controlManualActivo) {
-      digitalWrite(LED_PIN, enAlerta ? HIGH : LOW);
-    }
-    bool estadoFisicoLed = (digitalRead(LED_PIN) == HIGH);
+    ultimaTemp = temp;
+    ultimaHum  = hum;
+
+    // LED GPIO 2 se enciende exclusivamente ante alerta de temperatura, humedad o ambas
+    bool enAlerta = evaluarYActualizarLedAlerta();
+    bool estadoFisicoLed = enAlerta;
 
     seqCounter++;
 
