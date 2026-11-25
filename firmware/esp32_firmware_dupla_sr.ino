@@ -158,7 +158,7 @@ void loadOrProvisionCredentials() {
   cfgPass = String(WIFI_PASSWORD_SECRET);
   if (cfgSsid.length() > 0) nvsSec.putString("ssid", cfgSsid);
   if (cfgPass.length() > 0) nvsSec.putString("pass", cfgPass);
-  Serial.println("[SEC] Credenciales Wi-Fi cargadas desde secrets.h local (no versionado).");
+  Serial.printf("[SEC] Credenciales Wi-Fi cargadas desde secrets.h (SSID: %s).\n", cfgSsid.c_str());
 #else
   cfgSsid = nvsSec.getString("ssid", "");
   cfgPass = nvsSec.getString("pass", "");
@@ -171,7 +171,7 @@ void loadOrProvisionCredentials() {
     if (s.length() > 0) { cfgSsid = s; nvsSec.putString("ssid", cfgSsid); }
     if (p.length() > 0) { cfgPass = p; nvsSec.putString("pass", cfgPass); }
   } else {
-    Serial.println("[SEC] Credenciales Wi-Fi cargadas desde memoria segura NVS.");
+    Serial.printf("[SEC] Credenciales Wi-Fi cargadas desde NVS (SSID: %s).\n", cfgSsid.c_str());
   }
 #endif
   nvsSec.end();
@@ -363,19 +363,28 @@ void callback(char* topic, byte* payload, unsigned int length) {
 // CONECTIVIDAD NO BLOQUEANTE CON BACKOFF EXPONENCIAL (3.1.1.3)
 // =========================================================================
 
+bool wifiWasConnected = false;
+
 void handleConnectivityNonBlocking() {
   unsigned long now = millis();
 
   if (cfgSsid.length() == 0) return;
 
   if (WiFi.status() != WL_CONNECTED) {
+    wifiWasConnected = false;
     if (now >= nextWifiRetryAt) {
-      Serial.println("[WiFi] Intentando conexión WPA2...");
-      WiFi.mode(WIFI_STA);
+      Serial.printf("[WiFi] Intentando conectar a '%s' (status=%d)...\n", cfgSsid.c_str(), (int)WiFi.status());
+      WiFi.disconnect(false, false);
       WiFi.begin(cfgSsid.c_str(), cfgPass.c_str());
-      nextWifiRetryAt = now + 8000UL;
+      nextWifiRetryAt = now + 15000UL;
     }
     return;
+  }
+
+  if (!wifiWasConnected) {
+    wifiWasConnected = true;
+    Serial.print("[WiFi] Conectado! IP: ");
+    Serial.println(WiFi.localIP());
   }
 
   if (!client.connected()) {
@@ -414,10 +423,12 @@ void setup() {
   loadOrProvisionCredentials();
   initFlashBuffer();
 
+  WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);
   if (cfgSsid.length() > 0) {
-    WiFi.mode(WIFI_STA);
+    Serial.printf("[WiFi] Conectando a '%s'...\n", cfgSsid.c_str());
     WiFi.begin(cfgSsid.c_str(), cfgPass.c_str());
-    nextWifiRetryAt = millis() + 8000UL;
+    nextWifiRetryAt = millis() + 15000UL;
   }
 
   client.setServer(mqtt_server, mqtt_port);
