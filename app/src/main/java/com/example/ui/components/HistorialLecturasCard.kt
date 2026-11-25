@@ -158,7 +158,7 @@ fun HistorialLecturasCard(
 
 @Composable
 private fun HistorialRowItem(lectura: LecturaHistorica) {
-    val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+    val timeFormat = SimpleDateFormat("dd/MM HH:mm:ss", Locale.getDefault())
     val formattedTime = timeFormat.format(Date(lectura.timestamp))
     val isAlert = lectura.isAlert
 
@@ -185,11 +185,26 @@ private fun HistorialRowItem(lectura: LecturaHistorica) {
                 fontFamily = FontFamily.Monospace,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            if (lectura.isCachedFromEsp) {
+                Surface(
+                    shape = RoundedCornerShape(4.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer
+                ) {
+                    Text(
+                        text = "NVS",
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                }
+            }
         }
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp)
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Text(
                 text = "${lectura.temp}°C",

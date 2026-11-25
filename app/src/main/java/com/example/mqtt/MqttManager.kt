@@ -3,14 +3,24 @@ package com.example.mqtt
 import android.util.Log
 import com.example.model.MqttConnectionState
 import com.example.model.TelemetriaUiState
+import com.example.model.ValidTelemetryPacket
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import com.squareup.moshi.JsonReader
+import okio.Buffer
 import org.eclipse.paho.client.mqttv3.IMqttDeliveryToken
 import org.eclipse.paho.client.mqttv3.MqttCallbackExtended
 import org.eclipse.paho.client.mqttv3.MqttClient
@@ -20,16 +30,156 @@ import org.eclipse.paho.client.mqttv3.MqttMessage
 import org.eclipse.paho.client.mqttv3.persist.MemoryPersistence
 import org.json.JSONObject
 import java.util.UUID
+import kotlin.math.min
 
 /**
- * Gestor de comunicación bidireccional MQTT (App <-> ESP32)
- *
- * Cumplimiento de Rúbrica Oficial:
- * - Bloque A (40 pts): Comunicación Bidireccional Serial (App envía órdenes a ESP32
- *   y recibe ACK en la misma sesión; ESP32 envía telemetría periódica).
- * - Bloque B (20 pts): Estabilidad e Integridad de datos (validación estricta de JSON,
- *   control de flujo no saturante y manejo de reconexión).
- * - Bloque C (15 pts): Seguridad (protocolo estructurado con tokens de autenticación).
+ * Funciones puras de protocolo, validación de integridad y cálculo de backoff exponencial
+ * (separadas para pruebas unitarias JVM determinísticas).
+ */
+object TelemetryProtocol {
+
+    private const val BASE_BACKOFF_SECONDS = 2
+    private const val MAX_BACKOFF_SECONDS = 60
+
+    /**
+     * Calcula espera creciente (backoff exponencial) con tope de 60 segundos:
+     * intento 1 -> 2s, 2 -> 4s, 3 -> 8s, 4 -> 16s, 5 -> 32s, 6+ -> 60s.
+     */
+    fun computeBackoffSeconds(attempt: Int): Int {
+        if (attempt <= 1) return BASE_BACKOFF_SECONDS
+        val shift = min(attempt - 1, 5)
+        val raw = BASE_BACKOFF_SECONDS shl shift
+        return min(raw, MAX_BACKOFF_SECONDS)
+    }
+
+    /**
+     * Valida estrictamente integridad de trama JSON de telemetría (Criterio 3.1.1.2).
+     * Usa Moshi JsonReader en modo estricto (RFC 8259): descarta JSON truncado, corrupto,
+     * sin campos obligatorios `temp`/`hum`, NaN/Infinito o fuera de rango físico coherente.
+     */
+    fun parseValidTelemetry(rawJson: String, nowMillis: Long = System.currentTimeMillis()): ValidTelemetryPacket? {
+        val trimmed = rawJson.trim()
+        if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return null
+
+        return try {
+            val reader = JsonReader.of(Buffer().writeUtf8(trimmed)).apply {
+                isLenient = false
+            }
+
+            var hasTemp = false
+            var hasHum = false
+            var temp = Double.NaN
+            var hum = Double.NaN
+            var st = ""
+            var actReported: Boolean? = null
+            var uTempReported: Double? = null
+            var uHumReported: Double? = null
+            var bootId = ""
+            var espSeq = -1L
+            var isCached = false
+
+            reader.beginObject()
+            while (reader.hasNext()) {
+                when (reader.nextName()) {
+                    "temp" -> {
+                        if (reader.peek() != JsonReader.Token.NUMBER) return null
+                        temp = reader.nextDouble()
+                        hasTemp = true
+                    }
+                    "hum" -> {
+                        if (reader.peek() != JsonReader.Token.NUMBER) return null
+                        hum = reader.nextDouble()
+                        hasHum = true
+                    }
+                    "st" -> {
+                        if (reader.peek() != JsonReader.Token.STRING) return null
+                        st = reader.nextString().trim()
+                    }
+                    "act" -> {
+                        if (reader.peek() == JsonReader.Token.NUMBER) {
+                            actReported = reader.nextInt() == 1
+                        } else {
+                            reader.skipValue()
+                        }
+                    }
+                    "u_temp" -> {
+                        if (reader.peek() == JsonReader.Token.NUMBER) {
+                            uTempReported = reader.nextDouble().takeIf { it.isFinite() }
+                        } else {
+                            reader.skipValue()
+                        }
+                    }
+                    "u_hum" -> {
+                        if (reader.peek() == JsonReader.Token.NUMBER) {
+                            uHumReported = reader.nextDouble().takeIf { it.isFinite() }
+                        } else {
+                            reader.skipValue()
+                        }
+                    }
+                    "boot" -> {
+                        if (reader.peek() == JsonReader.Token.STRING) {
+                            bootId = reader.nextString().trim()
+                        } else {
+                            reader.skipValue()
+                        }
+                    }
+                    "seq" -> {
+                        if (reader.peek() == JsonReader.Token.NUMBER) {
+                            espSeq = reader.nextLong()
+                        } else {
+                            reader.skipValue()
+                        }
+                    }
+                    "cached" -> {
+                        if (reader.peek() == JsonReader.Token.BOOLEAN) {
+                            isCached = reader.nextBoolean()
+                        } else {
+                            reader.skipValue()
+                        }
+                    }
+                    else -> reader.skipValue()
+                }
+            }
+            reader.endObject()
+            if (reader.peek() != JsonReader.Token.END_DOCUMENT) return null
+
+            if (!hasTemp || !hasHum) return null
+            if (!temp.isFinite() || !hum.isFinite()) return null
+            if (temp < -40.0 || temp > 125.0 || hum < 0.0 || hum > 100.0) return null
+            if (st.isEmpty()) return null
+
+            ValidTelemetryPacket(
+                temp = temp,
+                hum = hum,
+                st = st,
+                actuatorState = actReported,
+                uTemp = uTempReported,
+                uHum = uHumReported,
+                bootId = bootId,
+                espSeq = espSeq,
+                isCachedFromEsp = isCached,
+                rawJson = trimmed,
+                receivedAt = nowMillis
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Redacta el campo `token` antes de escribir logs para evitar fuga de credenciales (ISO 27000).
+     */
+    fun redactTokenForLog(payload: String): String {
+        return payload.replace(Regex("\"token\"\\s*:\\s*\"[^\"]*\""), "\"token\":\"***\"")
+    }
+}
+
+/**
+ * Gestor de comunicación bidireccional MQTT (App <-> ESP32).
+ * Implementa:
+ * - Reconexión automática con backoff exponencial (2s -> 4s -> 8s -> 16s -> 32s -> tope 60s) sin reiniciar la app.
+ * - Validación estricta de tramas JSON e integridad de datos.
+ * - Separación estricta entre `telemetryTopic` (RX) y `commandTopic` (TX).
  */
 class MqttManager(
     private val brokerHost: String = "broker.hivemq.com",
@@ -58,12 +208,37 @@ class MqttManager(
     )
     val telemetriaState: StateFlow<TelemetriaUiState> = _telemetriaState.asStateFlow()
 
+    private val _validatedPackets = MutableSharedFlow<ValidTelemetryPacket>(
+        replay = 0,
+        extraBufferCapacity = 64
+    )
+    val validatedPackets: SharedFlow<ValidTelemetryPacket> = _validatedPackets.asSharedFlow()
+
+    @Volatile
     private var mqttClient: MqttClient? = null
 
+    @Volatile
+    private var userRequestedDisconnect = false
+
+    @Volatile
+    private var reconnectAttempt = 0
+
+    private var reconnectJob: Job? = null
+
+    val isConnected: Boolean
+        get() = mqttClient?.isConnected == true
+
     /**
-     * Inicia la conexión asíncrona al broker HiveMQ y se suscribe a los tópicos
+     * Inicia la conexión asíncrona al broker MQTT. Si falla, activa reconexión automática
+     * con espera creciente y tope de 60s.
      */
-    fun connect() {
+    fun connect(isManualTrigger: Boolean = true) {
+        if (isManualTrigger) {
+            userRequestedDisconnect = false
+            reconnectJob?.cancel()
+            reconnectAttempt = 0
+        }
+
         scope.launch(Dispatchers.IO) {
             if (mqttClient?.isConnected == true) {
                 Log.d(TAG, "Cliente MQTT ya conectado")
@@ -71,10 +246,19 @@ class MqttManager(
             }
 
             _telemetriaState.update {
-                it.copy(connectionState = MqttConnectionState.Connecting)
+                it.copy(
+                    connectionState = MqttConnectionState.Connecting,
+                    nextRetrySeconds = 0
+                )
             }
 
             try {
+                // Cerrar instancia previa si quedó huérfana
+                try {
+                    mqttClient?.close()
+                } catch (_: Exception) {
+                }
+
                 val clientId = "Android_DuplaSR_" + UUID.randomUUID().toString().take(8)
                 val client = MqttClient(serverUri, clientId, MemoryPersistence())
                 mqttClient = client
@@ -82,10 +266,16 @@ class MqttManager(
                 client.setCallback(object : MqttCallbackExtended {
                     override fun connectComplete(reconnect: Boolean, serverURI: String?) {
                         Log.i(TAG, "Conexión MQTT exitosa (reconnect=$reconnect) a $serverURI")
+                        reconnectAttempt = 0
+                        reconnectJob?.cancel()
                         scope.launch(Dispatchers.IO) {
                             subscribeToTopics(client)
                             _telemetriaState.update {
-                                it.copy(connectionState = MqttConnectionState.Connected)
+                                it.copy(
+                                    connectionState = MqttConnectionState.Connected,
+                                    reconnectAttempt = 0,
+                                    nextRetrySeconds = 0
+                                )
                             }
                         }
                     }
@@ -95,7 +285,13 @@ class MqttManager(
                         Log.w(TAG, "Conexión MQTT perdida: $errorMsg")
                         scope.launch(Dispatchers.IO) {
                             _telemetriaState.update {
-                                it.copy(connectionState = MqttConnectionState.Disconnected)
+                                it.copy(
+                                    connectionState = MqttConnectionState.Disconnected,
+                                    isEsp32Online = false
+                                )
+                            }
+                            if (!userRequestedDisconnect) {
+                                scheduleExponentialReconnect(errorMsg)
                             }
                         }
                     }
@@ -103,7 +299,7 @@ class MqttManager(
                     override fun messageArrived(topicReceived: String?, message: MqttMessage?) {
                         if (message == null) return
                         val payload = String(message.payload, Charsets.UTF_8).trim()
-                        Log.d(TAG, "Mensaje MQTT recibido en '$topicReceived': $payload")
+                        Log.d(TAG, "Mensaje MQTT recibido en '$topicReceived'")
 
                         scope.launch(Dispatchers.IO) {
                             processIncomingMessage(topicReceived, payload)
@@ -111,39 +307,83 @@ class MqttManager(
                     }
 
                     override fun deliveryComplete(token: IMqttDeliveryToken?) {
-                        Log.d(TAG, "Entrega de mensaje completada: ${token?.messageId}")
+                        Log.d(TAG, "Entrega QoS completada: ${token?.messageId}")
                     }
                 })
 
                 val options = MqttConnectOptions().apply {
                     isCleanSession = true
-                    connectionTimeout = 15
-                    keepAliveInterval = 30
-                    isAutomaticReconnect = true
+                    connectionTimeout = 10
+                    keepAliveInterval = 20
+                    // Manejamos nuestro propio backoff exponencial determinístico
+                    isAutomaticReconnect = false
                 }
 
                 Log.i(TAG, "Conectando al broker: $serverUri...")
                 client.connect(options)
 
+                // Garantizar actualización si connectComplete aún no disparó o ya está conectado
+                if (client.isConnected) {
+                    reconnectAttempt = 0
+                    subscribeToTopics(client)
+                    _telemetriaState.update {
+                        it.copy(
+                            connectionState = MqttConnectionState.Connected,
+                            reconnectAttempt = 0,
+                            nextRetrySeconds = 0
+                        )
+                    }
+                }
             } catch (e: Exception) {
                 val errorMsg = e.localizedMessage ?: "Error de conexión MQTT"
-                Log.e(TAG, "Fallo al conectar a $serverUri: $errorMsg", e)
+                Log.e(TAG, "Fallo al conectar a $serverUri: $errorMsg")
                 _telemetriaState.update {
-                    it.copy(connectionState = MqttConnectionState.Error(errorMsg))
+                    it.copy(
+                        connectionState = MqttConnectionState.Error(errorMsg),
+                        isEsp32Online = false
+                    )
+                }
+                if (!userRequestedDisconnect) {
+                    scheduleExponentialReconnect(errorMsg)
                 }
             }
         }
     }
 
     /**
-     * Suscripción al tópico de telemetría y al de respuestas ACK del ESP32
+     * Programa reintentos con espera creciente (2s, 4s, 8s, 16s, 32s, tope 60s)
+     * actualizando el contador regresivo para la UI sin reiniciar la aplicación.
      */
+    private fun scheduleExponentialReconnect(reason: String) {
+        if (reconnectJob?.isActive == true || userRequestedDisconnect) return
+
+        reconnectAttempt += 1
+        val attempt = reconnectAttempt
+        val waitSeconds = TelemetryProtocol.computeBackoffSeconds(attempt)
+
+        Log.w(TAG, "Reconexión #$attempt programada en ${waitSeconds}s (motivo: $reason)")
+
+        reconnectJob = scope.launch(Dispatchers.IO) {
+            for (remaining in waitSeconds downTo 1) {
+                if (!isActive || userRequestedDisconnect) return@launch
+                _telemetriaState.update {
+                    it.copy(
+                        reconnectAttempt = attempt,
+                        nextRetrySeconds = remaining
+                    )
+                }
+                delay(1000L)
+            }
+            if (!userRequestedDisconnect) {
+                connect(isManualTrigger = false)
+            }
+        }
+    }
+
     private fun subscribeToTopics(client: MqttClient) {
         try {
             if (client.isConnected) {
-                // Suscribir al tópico de telemetría
                 client.subscribe(telemetryTopic, 1)
-                // Suscribir también a respuestas de comandos si el ESP32 publica en tópico específico o con subfijo /ack
                 client.subscribe("$commandTopic/ack", 1)
                 Log.i(TAG, "Suscripción activa a: $telemetryTopic y $commandTopic/ack")
             }
@@ -153,33 +393,33 @@ class MqttManager(
     }
 
     /**
-     * Procesa de forma segura cualquier mensaje entrante (Telemetría JSON o Confirmación ACK)
+     * Procesa mensaje entrante validando integridad antes de emitir.
      */
     fun processIncomingMessage(topic: String?, payload: String) {
         try {
-            // Caso 1: Trama de confirmación directa (ACK / ERR)
             if (payload.startsWith("ACK:") || payload.startsWith("ERR:")) {
                 handleAckString(payload)
                 return
             }
 
-            // Caso 2: Trama JSON estructurada
             if (payload.startsWith("{") && payload.endsWith("}")) {
                 val json = JSONObject(payload)
-
-                // Si es un JSON de respuesta ACK
                 if (json.has("ack") || json.has("err")) {
-                    handleAckJson(json, payload)
+                    handleAckJson(json)
                     return
                 }
-
-                // Si es un JSON de telemetría estándar
-                parseAndEmitTelemetry(payload, json)
+                parseAndEmitTelemetry(payload)
             } else {
-                Log.w(TAG, "Trama recibida en formato no soportado (descartada por integridad): $payload")
+                Log.w(TAG, "Trama cortada o corrupta descartada: $payload")
+                _telemetriaState.update {
+                    it.copy(discardedCorruptCount = it.discardedCorruptCount + 1)
+                }
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Error procesando mensaje entrante: ${e.message}", e)
+            Log.w(TAG, "JSON malformado descartado por integridad: ${e.message}")
+            _telemetriaState.update {
+                it.copy(discardedCorruptCount = it.discardedCorruptCount + 1)
+            }
         }
     }
 
@@ -214,15 +454,18 @@ class MqttManager(
                 isAckError = isError,
                 actuatorState = updatedActuator,
                 dynamicThreshold = updatedThreshold,
-                dynamicHumidityThreshold = updatedHumThreshold
+                dynamicHumidityThreshold = updatedHumThreshold,
+                isEsp32Online = true,
+                lastLivePacketAt = ts,
+                esp32SilenceSeconds = 0L
             )
         }
-        Log.i(TAG, "Confirmación procesada: $ackString")
+        Log.i(TAG, "Confirmación ESP32 procesada: $ackString")
     }
 
-    private fun handleAckJson(json: JSONObject, raw: String) {
+    private fun handleAckJson(json: JSONObject) {
         val isError = json.has("err")
-        val ackMsg = if (isError) "ERR: ${json.optString("err")}" else "ACK: ${json.optString("ack")}"
+        val ackMsg = if (isError) "ERR:${json.optString("err")}" else "ACK:${json.optString("ack")}"
         val ts = System.currentTimeMillis()
 
         _telemetriaState.update { current ->
@@ -245,191 +488,180 @@ class MqttManager(
                 isAckError = isError,
                 actuatorState = updatedActuator,
                 dynamicThreshold = updatedThreshold,
-                dynamicHumidityThreshold = updatedHumThreshold
+                dynamicHumidityThreshold = updatedHumThreshold,
+                isEsp32Online = true,
+                lastLivePacketAt = ts,
+                esp32SilenceSeconds = 0L
             )
         }
-        Log.i(TAG, "ACK JSON procesado: $ackMsg")
     }
 
     /**
-     * Parsea de forma segura el JSON de telemetría y emite en Dispatchers.IO
+     * Valida y emite lectura íntegra en Dispatchers.IO + publica al SharedFlow de Room.
      */
-    fun parseAndEmitTelemetry(rawJson: String, parsedJson: JSONObject? = null) {
-        try {
-            val json = parsedJson ?: JSONObject(rawJson)
+    fun parseAndEmitTelemetry(rawJson: String) {
+        val now = System.currentTimeMillis()
+        val packet = TelemetryProtocol.parseValidTelemetry(rawJson, now)
+        if (packet == null) {
+            Log.w(TAG, "Trama de telemetría inválida descartada: $rawJson")
+            _telemetriaState.update {
+                it.copy(discardedCorruptCount = it.discardedCorruptCount + 1)
+            }
+            return
+        }
 
-            val temp = if (json.has("temp")) json.optDouble("temp", 0.0) else 0.0
-            val hum = if (json.has("hum")) json.optDouble("hum", 0.0) else 0.0
-            val st = if (json.has("st")) json.optString("st", "desconocido") else "desconocido"
-            val timestamp = System.currentTimeMillis()
+        _validatedPackets.tryEmit(packet)
 
-            // Actuador y umbrales dinámicos si el ESP32 los incluye en la telemetría
-            val actReported = if (json.has("act")) json.optInt("act", 0) == 1 else null
-            val uTempReported = if (json.has("u_temp")) json.optDouble("u_temp", 40.0) else null
-            val uHumReported = if (json.has("u_hum")) json.optDouble("u_hum", 80.0) else null
+        _telemetriaState.update { current ->
+            current.copy(
+                temp = packet.temp,
+                hum = packet.hum,
+                st = packet.st,
+                timestamp = packet.receivedAt,
+                rawJson = packet.rawJson,
+                totalMensajesRecibidos = current.totalMensajesRecibidos + 1,
+                actuatorState = packet.actuatorState ?: current.actuatorState,
+                dynamicThreshold = packet.uTemp ?: current.dynamicThreshold,
+                dynamicHumidityThreshold = packet.uHum ?: current.dynamicHumidityThreshold,
+                isEsp32Online = true,
+                lastLivePacketAt = packet.receivedAt,
+                esp32SilenceSeconds = 0L,
+                isShowingCachedData = false,
+                lastPacketWasEspCached = packet.isCachedFromEsp
+            )
+        }
+    }
 
-            _telemetriaState.update { current ->
+    /**
+     * Restaura la última lectura desde la caché local (Room/SQLite) sin sobrescribir la hora real original.
+     */
+    fun restoreCachedReading(
+        temp: Double,
+        hum: Double,
+        st: String,
+        actuatorState: Boolean,
+        uTemp: Double,
+        uHum: Double,
+        originalTimestamp: Long,
+        wasEspCached: Boolean
+    ) {
+        _telemetriaState.update { current ->
+            if (current.hasReceivedData) {
+                current
+            } else {
                 current.copy(
                     temp = temp,
                     hum = hum,
                     st = st,
-                    timestamp = timestamp,
-                    rawJson = rawJson,
-                    totalMensajesRecibidos = current.totalMensajesRecibidos + 1,
-                    actuatorState = actReported ?: current.actuatorState,
-                    dynamicThreshold = uTempReported ?: current.dynamicThreshold,
-                    dynamicHumidityThreshold = uHumReported ?: current.dynamicHumidityThreshold
+                    timestamp = originalTimestamp,
+                    actuatorState = actuatorState,
+                    dynamicThreshold = uTemp,
+                    dynamicHumidityThreshold = uHum,
+                    isShowingCachedData = true,
+                    lastPacketWasEspCached = wasEspCached
                 )
             }
-            Log.d(TAG, "Telemetría emitida: temp=$temp, hum=$hum, st=$st, act=$actReported")
-        } catch (e: Exception) {
-            Log.e(TAG, "Error parseando JSON de telemetría: $rawJson - ${e.message}")
+        }
+    }
+
+    /**
+     * Actualiza el estado de disponibilidad del ESP32 (apagado/sin respuesta tras >10s).
+     */
+    fun updateEsp32Liveness(nowMillis: Long = System.currentTimeMillis()) {
+        _telemetriaState.update { current ->
+            val refTime = current.lastLivePacketAt
+            if (refTime <= 0L) {
+                current.copy(isEsp32Online = false, esp32SilenceSeconds = 0L)
+            } else {
+                val silenceSec = ((nowMillis - refTime) / 1000L).coerceAtLeast(0L)
+                current.copy(
+                    isEsp32Online = silenceSec <= 10L,
+                    esp32SilenceSeconds = silenceSec
+                )
+            }
+        }
+    }
+
+    fun updatePendingAckStatus(message: String, isError: Boolean) {
+        _telemetriaState.update {
+            it.copy(
+                lastAckMessage = message,
+                lastAckTimestamp = System.currentTimeMillis(),
+                isAckError = isError
+            )
         }
     }
 
     // =========================================================================
-    // BLOQUE A: COMANDOS BIDIRECCIONALES (APP -> ESP32)
+    // CONSTRUCCIÓN Y PUBLICACIÓN DE COMANDOS (APP -> ESP32)
     // =========================================================================
 
-    /**
-     * Envía comando de control para accionar el actuador físico (LED GPIO 2 / Relé)
-     */
-    fun sendActuatorCommand(enable: Boolean, token: String = "SR_SEC_99") {
-        val valInt = if (enable) 1 else 0
-        
-        // Actualización optimista en la UI
-        _telemetriaState.update { 
-            it.copy(
-                actuatorState = enable,
-                lastAckMessage = "Enviando comando ACTUADOR:$valInt...",
-                lastAckTimestamp = System.currentTimeMillis(),
-                isAckError = false
-            )
-        }
-
-        // Envía trama JSON estructurada (Bloque A y C)
-        val jsonPayload = JSONObject().apply {
+    fun buildActuatorPayload(enable: Boolean, token: String): String {
+        return JSONObject().apply {
             put("cmd", "ACTUADOR")
-            put("val", valInt)
+            put("val", if (enable) 1 else 0)
             put("token", token)
         }.toString()
-
-        publishCommand(jsonPayload)
     }
 
-    /**
-     * Envía comando para ajustar el umbral de temperatura de forma dinámica en el ESP32
-     */
-    fun sendSetThresholdCommand(threshold: Double, token: String = "SR_SEC_99") {
-        if (threshold < 10.0 || threshold > 60.0) {
-            Log.w(TAG, "Umbral fuera de rango seguro: $threshold (debe ser entre 10.0 y 60.0)")
-            _telemetriaState.update {
-                it.copy(
-                    lastAckMessage = "ERR:OUT_OF_RANGE (Rango permitido: 10°C - 60°C)",
-                    lastAckTimestamp = System.currentTimeMillis(),
-                    isAckError = true
-                )
-            }
-            return
-        }
-
-        // Actualización optimista del umbral local
-        _telemetriaState.update { 
-            it.copy(
-                dynamicThreshold = threshold,
-                lastAckMessage = "Enviando nuevo umbral ${threshold}°C...",
-                lastAckTimestamp = System.currentTimeMillis(),
-                isAckError = false
-            )
-        }
-
-        val jsonPayload = JSONObject().apply {
+    fun buildThresholdPayload(threshold: Double, token: String): String {
+        return JSONObject().apply {
             put("cmd", "SET_UMBRAL")
             put("val", threshold)
             put("token", token)
         }.toString()
-
-        publishCommand(jsonPayload)
     }
 
-    /**
-     * Envía comando para ajustar el umbral de humedad de forma dinámica en el ESP32
-     */
-    fun sendSetHumidityThresholdCommand(threshold: Double, token: String = "SR_SEC_99") {
-        if (threshold < 20.0 || threshold > 95.0) {
-            Log.w(TAG, "Umbral de humedad fuera de rango seguro: $threshold (debe ser entre 20.0 y 95.0)")
-            _telemetriaState.update {
-                it.copy(
-                    lastAckMessage = "ERR:OUT_OF_RANGE (Humedad permitida: 20% - 95%)",
-                    lastAckTimestamp = System.currentTimeMillis(),
-                    isAckError = true
-                )
-            }
-            return
-        }
-
-        // Actualización optimista del umbral local de humedad
-        _telemetriaState.update { 
-            it.copy(
-                dynamicHumidityThreshold = threshold,
-                lastAckMessage = "Enviando nuevo umbral humedad ${threshold}%...",
-                lastAckTimestamp = System.currentTimeMillis(),
-                isAckError = false
-            )
-        }
-
-        val jsonPayload = JSONObject().apply {
+    fun buildHumidityThresholdPayload(threshold: Double, token: String): String {
+        return JSONObject().apply {
             put("cmd", "SET_UMBRAL_HUM")
             put("val", threshold)
             put("token", token)
         }.toString()
-
-        publishCommand(jsonPayload)
     }
 
-    /**
-     * Envía comando PING para verificar latencia y disponibilidad del microcontrolador
-     */
-    fun sendPingCommand(token: String = "SR_SEC_99") {
-        val jsonPayload = JSONObject().apply {
+    fun buildPingPayload(token: String): String {
+        return JSONObject().apply {
             put("cmd", "PING")
             put("token", token)
         }.toString()
+    }
 
-        publishCommand(jsonPayload)
+    fun buildUnknownCommandTestPayload(token: String): String {
+        return JSONObject().apply {
+            put("cmd", "CMD_INEXISTENTE")
+            put("val", 1)
+            put("token", token)
+        }.toString()
     }
 
     /**
-     * Publica la trama de control estrictamente al tópico de comandos
+     * Publica un payload JSON al tópico de comandos de forma síncrona en Dispatchers.IO.
+     * Devuelve true si el broker aceptó el envío; false si no hay conexión o falló.
      */
-    private fun publishCommand(payload: String) {
-        scope.launch(Dispatchers.IO) {
+    suspend fun publishCommandSync(payload: String, targetTopic: String = commandTopic): Boolean {
+        return withContext(Dispatchers.IO) {
             try {
-                val message = MqttMessage(payload.toByteArray(Charsets.UTF_8)).apply {
-                    qos = 1
-                }
                 val client = mqttClient
                 if (client != null && client.isConnected) {
-                    client.publish(commandTopic, message)
-                    Log.i(TAG, "[TX CMD] Enviado a $commandTopic: $payload")
-                } else {
-                    Log.w(TAG, "No conectado al broker. No se pudo enviar comando: $payload")
-                    _telemetriaState.update {
-                        it.copy(
-                            lastAckMessage = "ERR:NO_CONEXION_BROKER",
-                            lastAckTimestamp = System.currentTimeMillis(),
-                            isAckError = true
-                        )
+                    val message = MqttMessage(payload.toByteArray(Charsets.UTF_8)).apply {
+                        qos = 1
                     }
+                    client.publish(targetTopic, message)
+                    Log.i(TAG, "[TX CMD] $targetTopic -> ${TelemetryProtocol.redactTokenForLog(payload)}")
+                    true
+                } else {
+                    false
                 }
             } catch (e: Exception) {
-                Log.e(TAG, "Error publicando comando: ${e.message}", e)
+                Log.w(TAG, "Fallo al publicar comando (${e.message}), se delegará a cola Room")
+                false
             }
         }
     }
 
     /**
-     * Publica mensaje simulado de telemetría (para pruebas en emulador)
+     * Publica mensaje simulado de telemetría (para pruebas en emulador sin placa física)
      */
     fun publishTestMessage(temp: Double, hum: Double, st: String, actuator: Boolean = false) {
         scope.launch(Dispatchers.IO) {
@@ -440,6 +672,7 @@ class MqttManager(
                     put("st", st)
                     put("act", if (actuator) 1 else 0)
                     put("u_temp", _telemetriaState.value.dynamicThreshold)
+                    put("u_hum", _telemetriaState.value.dynamicHumidityThreshold)
                 }
                 val payloadString = jsonObject.toString()
                 val message = MqttMessage(payloadString.toByteArray(Charsets.UTF_8)).apply {
@@ -458,9 +691,6 @@ class MqttManager(
         }
     }
 
-    /**
-     * Actualiza el tópico de telemetría
-     */
     fun updateTelemetryTopic(newTopic: String) {
         val cleanTopic = newTopic.trim()
         if (cleanTopic.isEmpty() || cleanTopic == telemetryTopic) return
@@ -474,16 +704,18 @@ class MqttManager(
                 }
             }
             telemetryTopic = cleanTopic
+            _telemetriaState.update { it.copy(telemetryTopic = cleanTopic) }
             if (client != null && client.isConnected) {
                 subscribeToTopics(client)
             }
         }
     }
 
-    /**
-     * Desconecta limpiamente el cliente
-     */
-    fun disconnect() {
+    fun disconnect(manual: Boolean = true) {
+        if (manual) {
+            userRequestedDisconnect = true
+            reconnectJob?.cancel()
+        }
         scope.launch(Dispatchers.IO) {
             try {
                 mqttClient?.let { client ->
@@ -497,14 +729,30 @@ class MqttManager(
             } finally {
                 mqttClient = null
                 _telemetriaState.update {
-                    it.copy(connectionState = MqttConnectionState.Disconnected)
+                    it.copy(
+                        connectionState = MqttConnectionState.Disconnected,
+                        isEsp32Online = false
+                    )
                 }
             }
         }
     }
 
     fun reconnect() {
-        disconnect()
-        connect()
+        userRequestedDisconnect = false
+        reconnectJob?.cancel()
+        reconnectAttempt = 0
+        scope.launch(Dispatchers.IO) {
+            try {
+                mqttClient?.let { client ->
+                    if (client.isConnected) client.disconnect(500)
+                    client.close()
+                }
+            } catch (_: Exception) {
+            } finally {
+                mqttClient = null
+            }
+            connect(isManualTrigger = true)
+        }
     }
 }

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Sensors
 import androidx.compose.material3.CenterAlignedTopAppBar
@@ -30,9 +31,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -57,6 +63,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             MyApplicationTheme {
                 val screenState by viewModel.screenState.collectAsStateWithLifecycle()
+                var showTokenDialog by rememberSaveable { mutableStateOf(false) }
 
                 Scaffold(
                     modifier = Modifier.fillMaxSize(),
@@ -75,13 +82,13 @@ class MainActivity : ComponentActivity() {
                                             modifier = Modifier.size(20.dp)
                                         )
                                         Text(
-                                            text = "Telemetría IoT",
+                                            text = stringResource(id = R.string.app_name),
                                             fontWeight = FontWeight.Bold,
                                             style = MaterialTheme.typography.titleMedium
                                         )
                                     }
                                     Text(
-                                        text = "ESP32 (DHT11) · HiveMQ MQTT",
+                                        text = stringResource(id = R.string.subtitle_appbar),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -89,12 +96,26 @@ class MainActivity : ComponentActivity() {
                             },
                             actions = {
                                 IconButton(
+                                    onClick = { showTokenDialog = true },
+                                    modifier = Modifier.testTag("appbar_btn_token")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Key,
+                                        contentDescription = stringResource(id = R.string.cd_configure_token),
+                                        tint = if (screenState.telemetria.isTokenConfigured) {
+                                            Color(0xFF10B981)
+                                        } else {
+                                            Color(0xFFF59E0B)
+                                        }
+                                    )
+                                }
+                                IconButton(
                                     onClick = { viewModel.reconnect() },
                                     modifier = Modifier.testTag("appbar_btn_reconnect")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Filled.Refresh,
-                                        contentDescription = "Reconectar MQTT",
+                                        contentDescription = stringResource(id = R.string.cd_reconnect_mqtt),
                                         tint = MaterialTheme.colorScheme.primary
                                     )
                                 }
@@ -107,11 +128,18 @@ class MainActivity : ComponentActivity() {
                 ) { innerPadding ->
                     TelemetriaMainScreen(
                         screenState = screenState,
+                        showTokenDialog = showTokenDialog,
+                        onShowTokenDialogChange = { showTokenDialog = it },
+                        onSaveAuthToken = { viewModel.updateAuthToken(it) },
+                        onClearAuthToken = { viewModel.clearAuthToken() },
                         onReconnect = { viewModel.reconnect() },
                         onUpdateTopic = { viewModel.updateTopic(it) },
                         onSendActuator = { viewModel.sendActuatorCommand(it) },
                         onSendThreshold = { viewModel.sendThresholdCommand(it) },
                         onSendHumidityThreshold = { viewModel.sendHumidityThresholdCommand(it) },
+                        onSendPing = { viewModel.sendPingCommand() },
+                        onSendUnknownCommandTest = { viewModel.sendUnknownCommandTest() },
+                        onSendOutOfRangeTest = { viewModel.sendOutOfRangeTest() },
                         onSendNormal = { viewModel.sendTestNormal() },
                         onSendAlert = { viewModel.sendTestAlerta() },
                         onToggleAutoSimulation = { viewModel.toggleAutoSimulation() },
@@ -129,11 +157,18 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun TelemetriaMainScreen(
     screenState: TelemetriaScreenUiState,
+    showTokenDialog: Boolean,
+    onShowTokenDialogChange: (Boolean) -> Unit,
+    onSaveAuthToken: (String) -> Boolean,
+    onClearAuthToken: () -> Unit,
     onReconnect: () -> Unit,
     onUpdateTopic: (String) -> Unit,
     onSendActuator: (Boolean) -> Unit,
     onSendThreshold: (Double) -> Unit,
     onSendHumidityThreshold: (Double) -> Unit,
+    onSendPing: () -> Unit,
+    onSendUnknownCommandTest: () -> Unit,
+    onSendOutOfRangeTest: () -> Unit,
     onSendNormal: () -> Unit,
     onSendAlert: () -> Unit,
     onToggleAutoSimulation: () -> Unit,
@@ -152,22 +187,27 @@ fun TelemetriaMainScreen(
             contentPadding = PaddingValues(vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // 1. Componente principal requerido: TarjetaTelemetria
             item {
                 TarjetaTelemetria(state = screenState.telemetria)
             }
 
-            // 2. Bloque A y C: Control Bidireccional Serial (App -> ESP32)
             item {
                 BidirectionalControlCard(
                     state = screenState.telemetria,
+                    pendingSyncCount = screenState.pendingSyncCount,
+                    showTokenDialog = showTokenDialog,
+                    onShowTokenDialogChange = onShowTokenDialogChange,
+                    onSaveAuthToken = onSaveAuthToken,
+                    onClearAuthToken = onClearAuthToken,
                     onSendActuator = onSendActuator,
                     onSendThreshold = onSendThreshold,
-                    onSendHumidityThreshold = onSendHumidityThreshold
+                    onSendHumidityThreshold = onSendHumidityThreshold,
+                    onSendPing = onSendPing,
+                    onSendUnknownCommandTest = onSendUnknownCommandTest,
+                    onSendOutOfRangeTest = onSendOutOfRangeTest
                 )
             }
 
-            // 3. Simulador y probador rápido de paquetes ESP32
             item {
                 QuickTestingCard(
                     isAutoSimulating = screenState.isAutoSimulating,
@@ -177,20 +217,21 @@ fun TelemetriaMainScreen(
                 )
             }
 
-            // 4. Información del Broker y Tópico MQTT
             item {
                 BrokerConnectionCard(
                     brokerUri = screenState.brokerUri,
                     topic = screenState.telemetryTopic,
                     connectionState = screenState.telemetria.connectionState,
                     totalMessages = screenState.telemetria.totalMensajesRecibidos,
+                    discardedCorruptCount = screenState.telemetria.discardedCorruptCount,
+                    localCacheCount = screenState.localCacheCount,
+                    pendingSyncCount = screenState.pendingSyncCount,
                     rawJson = screenState.telemetria.rawJson,
                     onReconnect = onReconnect,
                     onUpdateTopic = onUpdateTopic
                 )
             }
 
-            // 5. Historial de lecturas recibidas
             item {
                 HistorialLecturasCard(
                     historial = screenState.historial,

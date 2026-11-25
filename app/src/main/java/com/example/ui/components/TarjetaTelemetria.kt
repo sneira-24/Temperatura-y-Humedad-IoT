@@ -24,9 +24,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Thermostat
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.WaterDrop
@@ -52,27 +54,26 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.model.MqttConnectionState
 import com.example.model.TelemetriaUiState
 import kotlinx.coroutines.delay
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
-
-// Constantes de límites según código ESP32
-private const val TEMP_LIMITE = 40.0
-private const val HUM_LIMITE = 80.0
 
 /**
  * TarjetaTelemetria:
  * - Muestra temperatura y humedad del sensor DHT11 en tarjetas grandes.
  * - Si 'st' es 'alerta', pinta el fondo con acento rojo de alerta.
  * - Refleja el estado del LED en GPIO 2 del ESP32.
- * - Muestra un texto inferior: "Recibido hace X seg" calculado en tiempo real.
+ * - Muestra hora exacta (actual o de caché SQLite) y "Recibido hace X seg" en tiempo real.
+ * - Advierte si el broker está en backoff de reconexión o si el ESP32 dejó de responder (>10s).
  */
 @Composable
 fun TarjetaTelemetria(
     state: TelemetriaUiState,
     modifier: Modifier = Modifier
 ) {
-    // Cálculo continuo del tiempo transcurrido en tiempo real (segundo a segundo)
     var currentTimeMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
     LaunchedEffect(state.timestamp) {
@@ -89,9 +90,17 @@ fun TarjetaTelemetria(
         null
     }
 
+    val formattedClockTime: String = remember(state.timestamp) {
+        if (state.timestamp > 0L) {
+            val fmt = SimpleDateFormat("dd/MM HH:mm:ss", Locale.getDefault())
+            fmt.format(Date(state.timestamp))
+        } else {
+            "--:--:--"
+        }
+    }
+
     val isAlert = state.isAlert
 
-    // Animación de pulso para la alerta
     val infiniteTransition = rememberInfiniteTransition(label = "alert_pulse")
     val pulseScale by infiniteTransition.animateFloat(
         initialValue = 1f,
@@ -103,7 +112,6 @@ fun TarjetaTelemetria(
         label = "pulse_scale"
     )
 
-    // Colores dinámicos según estado 'alerta' o normal
     val alertBackgroundColor = Color(0xFF3F0B0B)
     val alertBorderColor = Color(0xFFEF4444)
     val normalBackgroundColor = MaterialTheme.colorScheme.surfaceVariant
@@ -138,7 +146,7 @@ fun TarjetaTelemetria(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             // Cabecera: Identificación del nodo y Badges
             Row(
@@ -158,7 +166,8 @@ fun TarjetaTelemetria(
                             .background(
                                 when {
                                     isAlert -> Color(0xFFEF4444)
-                                    state.hasReceivedData -> Color(0xFF10B981)
+                                    state.isEsp32Online -> Color(0xFF10B981)
+                                    state.hasReceivedData -> Color(0xFFF59E0B)
                                     else -> Color(0xFF94A3B8)
                                 }
                             )
@@ -180,8 +189,75 @@ fun TarjetaTelemetria(
                     }
                 }
 
-                // Badge de estado ('normal', 'alerta', etc.)
                 StatusBadge(status = state.st, isAlert = isAlert)
+            }
+
+            // Aviso de reconexión automática MQTT con espera creciente (3.1.1.3)
+            AnimatedVisibility(
+                visible = state.connectionState !is MqttConnectionState.Connected &&
+                    (state.reconnectAttempt > 0 || state.nextRetrySeconds > 0)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color(0xFFF59E0B).copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.55f)),
+                    modifier = Modifier.fillMaxWidth().testTag("banner_backoff_reconexion")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Sync,
+                            contentDescription = "Reconexión automática",
+                            tint = Color(0xFFF59E0B),
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Broker desconectado · Reintento #${state.reconnectAttempt} en ${state.nextRetrySeconds}s (espera creciente, máx. 60s)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isAlert) Color(0xFFFDE68A) else MaterialTheme.colorScheme.onSurface,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+
+            // Aviso si el ESP32 se apagó / dejó de responder (>10s) o si se muestra dato antiguo de caché
+            val showEsp32OfflineWarning = state.hasReceivedData &&
+                ((state.connectionState is MqttConnectionState.Connected && !state.isEsp32Online) || state.isShowingCachedData)
+
+            AnimatedVisibility(visible = showEsp32OfflineWarning) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color(0xFFEA580C).copy(alpha = 0.15f),
+                    border = BorderStroke(1.dp, Color(0xFFF97316).copy(alpha = 0.6f)),
+                    modifier = Modifier.fillMaxWidth().testTag("banner_esp32_offline")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.CloudOff,
+                            contentDescription = "ESP32 sin respuesta",
+                            tint = Color(0xFFF97316),
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = if (state.isShowingCachedData) {
+                                "Sin enlace en vivo: mostrando última lectura guardada en SQLite ($formattedClockTime)."
+                            } else {
+                                "ESP32 sin respuesta hace ${state.esp32SilenceSeconds}s (apagado o sin Wi-Fi). Esperando recuperación automática..."
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isAlert) Color(0xFFFED7AA) else MaterialTheme.colorScheme.onSurface,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
             }
 
             // Tarjetas grandes de Temperatura y Humedad
@@ -189,7 +265,6 @@ fun TarjetaTelemetria(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Tarjeta grande de Temperatura
                 SensorMetricCard(
                     title = "Temperatura",
                     valueText = if (state.hasReceivedData) String.format(Locale.US, "%.1f", state.temp) else "--.-",
@@ -202,7 +277,6 @@ fun TarjetaTelemetria(
                     modifier = Modifier.weight(1f)
                 )
 
-                // Tarjeta grande de Humedad
                 SensorMetricCard(
                     title = "Humedad",
                     valueText = if (state.hasReceivedData) String.format(Locale.US, "%.1f", state.hum) else "--.-",
@@ -240,7 +314,7 @@ fun TarjetaTelemetria(
                         Icon(
                             imageVector = Icons.Filled.Lightbulb,
                             contentDescription = "LED GPIO 2",
-                            tint = if (isAlert) Color(0xFF38BDF8) else Color(0xFF64748B),
+                            tint = if (state.actuatorState || isAlert) Color(0xFF38BDF8) else Color(0xFF64748B),
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
@@ -252,10 +326,10 @@ fun TarjetaTelemetria(
 
                     Surface(
                         shape = RoundedCornerShape(6.dp),
-                        color = if (isAlert) Color(0xFF0284C7) else Color(0xFF334155)
+                        color = if (state.actuatorState || isAlert) Color(0xFF0284C7) else Color(0xFF334155)
                     ) {
                         Text(
-                            text = if (isAlert) "ENCENDIDO" else "APAGADO",
+                            text = if (state.actuatorState || isAlert) "ENCENDIDO" else "APAGADO",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = Color.White,
@@ -265,49 +339,70 @@ fun TarjetaTelemetria(
                 }
             }
 
-            // Texto inferior requerido: "Recibido hace X seg" calculado en tiempo real
+            // Texto inferior: Hora exacta + "Recibido hace X seg" + indicador caché (3.1.2.6)
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = if (isAlert) Color(0xFF5A1414) else MaterialTheme.colorScheme.surface.copy(alpha = 0.6f),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Schedule,
-                        contentDescription = "Tiempo transcurrido",
-                        modifier = Modifier.size(16.dp),
-                        tint = if (isAlert) Color(0xFFFCA5A5) else MaterialTheme.colorScheme.primary
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = when {
-                            elapsedSeconds == null -> "Esperando primera lectura del ESP32..."
-                            elapsedSeconds == 0L -> "Recibido hace 0 seg"
-                            else -> "Recibido hace $elapsedSeconds seg"
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
-                        color = if (isAlert) Color(0xFFFEE2E2) else MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.testTag("texto_tiempo_recibido")
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Schedule,
+                            contentDescription = "Hora y tiempo transcurrido",
+                            modifier = Modifier.size(16.dp),
+                            tint = if (isAlert) Color(0xFFFCA5A5) else MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = when {
+                                elapsedSeconds == null -> "Esperando primera lectura del ESP32..."
+                                else -> "Recibido hace $elapsedSeconds seg"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = if (isAlert) Color(0xFFFEE2E2) else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.testTag("texto_tiempo_recibido")
+                        )
+                    }
+
+                    if (state.hasReceivedData) {
+                        val originLabel = when {
+                            state.isShowingCachedData -> "Caché SQLite"
+                            state.lastPacketWasEspCached -> "Recuperado Flash NVS ESP32"
+                            else -> "Tiempo real"
+                        }
+                        Text(
+                            text = "Hora: $formattedClockTime · $originLabel",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = if (isAlert) Color(0xFFFCA5A5) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("texto_hora_exacta")
+                        )
+                    }
                 }
             }
 
-            // Banner explicativo si está en alerta
+            // Banner explicativo si está en alerta (usando umbrales dinámicos reales)
             AnimatedVisibility(visible = isAlert) {
+                val tLim = String.format(Locale.US, "%.1f", state.dynamicThreshold)
+                val hLim = String.format(Locale.US, "%.0f", state.dynamicHumidityThreshold)
                 val alertaDetalle = when {
-                    state.temp > TEMP_LIMITE && state.hum > HUM_LIMITE ->
-                        "¡Temperatura (>40°C) y Humedad (>80%) excedidas! LED integrado en GPIO 2 encendido."
-                    state.temp > TEMP_LIMITE ->
-                        "¡Temperatura de ${String.format(Locale.US, "%.1f", state.temp)}°C supera límite (40°C)! LED en GPIO 2 encendido."
-                    state.hum > HUM_LIMITE ->
-                        "¡Humedad de ${String.format(Locale.US, "%.1f", state.hum)}% supera límite (80%)! LED en GPIO 2 encendido."
+                    state.temp > state.dynamicThreshold && state.hum > state.dynamicHumidityThreshold ->
+                        "¡Temperatura (>${tLim}°C) y Humedad (>${hLim}%) excedidas! LED en GPIO 2 encendido."
+                    state.temp > state.dynamicThreshold ->
+                        "¡Temperatura de ${String.format(Locale.US, "%.1f", state.temp)}°C supera límite (${tLim}°C)! LED en GPIO 2 encendido."
+                    state.hum > state.dynamicHumidityThreshold ->
+                        "¡Humedad de ${String.format(Locale.US, "%.1f", state.hum)}% supera límite (${hLim}%)! LED en GPIO 2 encendido."
                     else ->
                         "Alerta reportada por ESP32. LED en GPIO 2 encendido."
                 }
@@ -342,9 +437,6 @@ fun TarjetaTelemetria(
     }
 }
 
-/**
- * Sub-tarjeta grande para métrica individual (Temperatura o Humedad)
- */
 @Composable
 private fun SensorMetricCard(
     title: String,
@@ -430,9 +522,6 @@ private fun SensorMetricCard(
     }
 }
 
-/**
- * Chip para el estado recibido (normal / alerta / esperando)
- */
 @Composable
 private fun StatusBadge(
     status: String,

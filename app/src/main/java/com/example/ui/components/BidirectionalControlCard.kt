@@ -1,41 +1,46 @@
 package com.example.ui.components
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Thermostat
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.WaterDrop
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -49,39 +54,66 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.TelemetriaUiState
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 /**
  * Panel de Control Bidireccional App <-> ESP32
- * - Control directo del actuador físico (LED GPIO 2 / Relé)
- * - Ajuste dinámico de umbrales de Temperatura y Humedad mediante Slider o Entrada Manual
- * - Confirmación inmediata en la misma sesión (ACK / ERR)
+ * - Control directo del actuador físico (LED GPIO 2)
+ * - Ajuste dinámico de umbrales de Temperatura y Humedad (Slider o Entrada Manual sin recorte para probar rechazo en ESP32)
+ * - Gestión de Token de sesión en Android KeyStore (sin valores por defecto en el repositorio)
+ * - Confirmación inmediata en la misma sesión (ACK / ERR) con hora exacta
+ * - Pruebas de protocolo para demostración (Ping, Comando inexistente, Valor fuera de rango)
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BidirectionalControlCard(
     state: TelemetriaUiState,
+    pendingSyncCount: Int,
+    showTokenDialog: Boolean,
+    onShowTokenDialogChange: (Boolean) -> Unit,
+    onSaveAuthToken: (String) -> Boolean,
+    onClearAuthToken: () -> Unit,
     onSendActuator: (Boolean) -> Unit,
     onSendThreshold: (Double) -> Unit,
     onSendHumidityThreshold: (Double) -> Unit,
+    onSendPing: () -> Unit,
+    onSendUnknownCommandTest: () -> Unit,
+    onSendOutOfRangeTest: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    // Estado para Umbral de Temperatura (Slider y campo de texto manual)
     var tempSliderValue by remember(state.dynamicThreshold) {
-        mutableFloatStateOf(state.dynamicThreshold.toFloat())
+        mutableFloatStateOf(state.dynamicThreshold.toFloat().coerceIn(10f, 60f))
     }
     var tempTextInput by remember(state.dynamicThreshold) {
         mutableStateOf(String.format(Locale.US, "%.1f", state.dynamicThreshold))
     }
+    var tempFormatError by remember { mutableStateOf(false) }
 
-    // Estado para Umbral de Humedad (Slider y campo de texto manual)
     var humSliderValue by remember(state.dynamicHumidityThreshold) {
-        mutableFloatStateOf(state.dynamicHumidityThreshold.toFloat())
+        mutableFloatStateOf(state.dynamicHumidityThreshold.toFloat().coerceIn(20f, 95f))
     }
     var humTextInput by remember(state.dynamicHumidityThreshold) {
         mutableStateOf(String.format(Locale.US, "%.0f", state.dynamicHumidityThreshold))
+    }
+    var humFormatError by remember { mutableStateOf(false) }
+
+    var tokenDraft by remember { mutableStateOf("") }
+    var tokenVisible by remember { mutableStateOf(false) }
+    var tokenError by remember { mutableStateOf(false) }
+
+    val formattedAckHour = remember(state.lastAckTimestamp) {
+        if (state.lastAckTimestamp > 0L) {
+            SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(state.lastAckTimestamp))
+        } else {
+            ""
+        }
     }
 
     Card(
@@ -100,33 +132,118 @@ fun BidirectionalControlCard(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Cabecera limpia sin el chip SR_SEC_99
+            // Cabecera limpia con botón accesible para configurar Token en KeyStore
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = Icons.Filled.PowerSettingsNew,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp)
-                )
-                Text(
-                    text = "Control Bidireccional (App ↔ ESP32)",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.PowerSettingsNew,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = "Control Bidireccional (App ↔ ESP32)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                IconButton(
+                    onClick = { onShowTokenDialogChange(true) },
+                    modifier = Modifier.testTag("btn_config_token")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Key,
+                        contentDescription = "Configurar token de sesión",
+                        tint = if (state.isTokenConfigured) Color(0xFF10B981) else Color(0xFFF59E0B)
+                    )
+                }
             }
 
             Text(
-                text = "Envía órdenes de control al ESP32 por '${state.commandTopic}' y recibe respuestas ACK de confirmación en la misma sesión.",
+                text = "Envía órdenes al ESP32 por '${state.commandTopic}' y recibe confirmación ACK/ERR con hora exacta.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
+            // Aviso si el token aún no fue provisionado (cero credenciales por defecto)
+            if (!state.isTokenConfigured) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color(0xFFF59E0B).copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.55f)),
+                    modifier = Modifier.fillMaxWidth().testTag("banner_token_pendiente")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Security,
+                                contentDescription = null,
+                                tint = Color(0xFFF59E0B),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Token no configurado en KeyStore. Ingrésalo para autenticar órdenes.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        TextButton(
+                            onClick = { onShowTokenDialogChange(true) },
+                            modifier = Modifier.testTag("btn_abrir_dialogo_token")
+                        ) {
+                            Text("Configurar", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
+            // Indicador de cola SQLite pendiente de sincronización (3.1.2.7)
+            if (pendingSyncCount > 0) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                    modifier = Modifier.fillMaxWidth().testTag("banner_cola_room")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Sync,
+                            contentDescription = "Cola SQLite",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "$pendingSyncCount orden(es) guardada(s) en Room/SQLite — se sincronizarán automáticamente al reconectar.",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                }
+            }
+
             // =========================================================================
-            // 1. Control del Actuador Físico (LED GPIO 2 / Relé)
+            // 1. Control del Actuador Físico (LED GPIO 2)
             // =========================================================================
             Surface(
                 shape = RoundedCornerShape(12.dp),
@@ -203,7 +320,7 @@ fun BidirectionalControlCard(
             }
 
             // =========================================================================
-            // 2. Umbral de Temperatura (Slider + Entrada Manual)
+            // 2. Umbral de Temperatura (Slider + Entrada Manual sin recorte)
             // =========================================================================
             Surface(
                 shape = RoundedCornerShape(12.dp),
@@ -243,19 +360,18 @@ fun BidirectionalControlCard(
                         )
                     }
 
-                    // Slider de Temperatura
                     Slider(
                         value = tempSliderValue,
                         onValueChange = {
                             tempSliderValue = it
                             tempTextInput = String.format(Locale.US, "%.1f", it)
+                            tempFormatError = false
                         },
                         valueRange = 10f..60f,
                         steps = 50,
                         modifier = Modifier.fillMaxWidth().testTag("slider_umbral_temp")
                     )
 
-                    // Fila con Entrada Manual y Botón Aplicar
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -265,12 +381,14 @@ fun BidirectionalControlCard(
                             value = tempTextInput,
                             onValueChange = { input ->
                                 tempTextInput = input
+                                tempFormatError = false
                                 val parsed = input.toDoubleOrNull()
                                 if (parsed != null && parsed in 10.0..60.0) {
                                     tempSliderValue = parsed.toFloat()
                                 }
                             },
                             label = { Text("Ingresar °C (10-60)") },
+                            isError = tempFormatError,
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             modifier = Modifier.weight(1f).testTag("input_manual_temp")
@@ -278,9 +396,12 @@ fun BidirectionalControlCard(
 
                         FilledTonalButton(
                             onClick = {
-                                val valueToSend = tempTextInput.toDoubleOrNull() ?: tempSliderValue.toDouble()
-                                val clamped = valueToSend.coerceIn(10.0, 60.0)
-                                onSendThreshold(Math.round(clamped * 10.0) / 10.0)
+                                val parsed = tempTextInput.replace(",", ".").toDoubleOrNull()
+                                if (parsed == null) {
+                                    tempFormatError = true
+                                } else {
+                                    onSendThreshold(Math.round(parsed * 10.0) / 10.0)
+                                }
                             },
                             modifier = Modifier.testTag("btn_enviar_umbral_temp")
                         ) {
@@ -297,7 +418,7 @@ fun BidirectionalControlCard(
             }
 
             // =========================================================================
-            // 3. Umbral de Humedad (Slider + Entrada Manual)
+            // 3. Umbral de Humedad (Slider + Entrada Manual sin recorte)
             // =========================================================================
             Surface(
                 shape = RoundedCornerShape(12.dp),
@@ -337,19 +458,18 @@ fun BidirectionalControlCard(
                         )
                     }
 
-                    // Slider de Humedad
                     Slider(
                         value = humSliderValue,
                         onValueChange = {
                             humSliderValue = it
                             humTextInput = String.format(Locale.US, "%.0f", it)
+                            humFormatError = false
                         },
                         valueRange = 20f..95f,
                         steps = 75,
                         modifier = Modifier.fillMaxWidth().testTag("slider_umbral_hum")
                     )
 
-                    // Fila con Entrada Manual y Botón Aplicar
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -359,12 +479,14 @@ fun BidirectionalControlCard(
                             value = humTextInput,
                             onValueChange = { input ->
                                 humTextInput = input
+                                humFormatError = false
                                 val parsed = input.toDoubleOrNull()
                                 if (parsed != null && parsed in 20.0..95.0) {
                                     humSliderValue = parsed.toFloat()
                                 }
                             },
                             label = { Text("Ingresar % (20-95)") },
+                            isError = humFormatError,
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             modifier = Modifier.weight(1f).testTag("input_manual_hum")
@@ -372,9 +494,12 @@ fun BidirectionalControlCard(
 
                         FilledTonalButton(
                             onClick = {
-                                val valueToSend = humTextInput.toDoubleOrNull() ?: humSliderValue.toDouble()
-                                val clamped = valueToSend.coerceIn(20.0, 95.0)
-                                onSendHumidityThreshold(Math.round(clamped * 10.0) / 10.0)
+                                val parsed = humTextInput.replace(",", ".").toDoubleOrNull()
+                                if (parsed == null) {
+                                    humFormatError = true
+                                } else {
+                                    onSendHumidityThreshold(Math.round(parsed * 10.0) / 10.0)
+                                }
                             },
                             modifier = Modifier.testTag("btn_enviar_umbral_hum")
                         ) {
@@ -391,7 +516,43 @@ fun BidirectionalControlCard(
             }
 
             // =========================================================================
-            // 4. Confirmación Inmediata de Respuesta ACK / ERR (Bloque A y B)
+            // 4. Pruebas de Validación de Protocolo en Firmware (3.1.3.9)
+            // =========================================================================
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Pruebas de validación de protocolo (ESP32):",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = FontWeight.SemiBold
+                )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onSendPing,
+                        modifier = Modifier.testTag("btn_test_ping")
+                    ) {
+                        Text("PING", fontSize = 11.sp)
+                    }
+                    OutlinedButton(
+                        onClick = onSendUnknownCommandTest,
+                        modifier = Modifier.testTag("btn_test_cmd_inexistente")
+                    ) {
+                        Text("Cmd Inexistente", fontSize = 11.sp)
+                    }
+                    OutlinedButton(
+                        onClick = onSendOutOfRangeTest,
+                        modifier = Modifier.testTag("btn_test_fuera_rango")
+                    ) {
+                        Text("Fuera Rango (99°C)", fontSize = 11.sp)
+                    }
+                }
+            }
+
+            // =========================================================================
+            // 5. Confirmación Inmediata ACK / ERR con Hora Exacta (3.1.2.6)
             // =========================================================================
             if (state.lastAckMessage.isNotEmpty()) {
                 Surface(
@@ -416,7 +577,11 @@ fun BidirectionalControlCard(
                         Spacer(modifier = Modifier.width(8.dp))
                         Column {
                             Text(
-                                text = "Respuesta del ESP32:",
+                                text = if (formattedAckHour.isNotEmpty()) {
+                                    "Respuesta del ESP32 · $formattedAckHour"
+                                } else {
+                                    "Respuesta del ESP32:"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = if (state.isAckError) Color(0xFFFCA5A5) else Color(0xFF6EE7B7)
@@ -433,5 +598,73 @@ fun BidirectionalControlCard(
                 }
             }
         }
+    }
+
+    // Diálogo para ingresar/rotar token de sesión guardado en Android KeyStore AES-256-GCM
+    if (showTokenDialog) {
+        AlertDialog(
+            onDismissRequest = { onShowTokenDialogChange(false) },
+            title = { Text("Token de Sesión (KeyStore AES-256)") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Ingresa el token configurado en tu placa ESP32. Se cifra con hardware KeyStore (sin valores por defecto en el código).",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = tokenDraft,
+                        onValueChange = {
+                            tokenDraft = it
+                            tokenError = false
+                        },
+                        label = { Text("Token de autorización") },
+                        singleLine = true,
+                        isError = tokenError,
+                        visualTransformation = if (tokenVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { tokenVisible = !tokenVisible }) {
+                                Icon(
+                                    imageVector = if (tokenVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                    contentDescription = if (tokenVisible) "Ocultar token" else "Mostrar token"
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("input_auth_token")
+                    )
+                    if (state.isTokenConfigured) {
+                        TextButton(
+                            onClick = {
+                                onClearAuthToken()
+                                tokenDraft = ""
+                                onShowTokenDialogChange(false)
+                            },
+                            modifier = Modifier.testTag("btn_borrar_token")
+                        ) {
+                            Text("Borrar token almacenado", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (onSaveAuthToken(tokenDraft)) {
+                            tokenDraft = ""
+                            onShowTokenDialogChange(false)
+                        } else {
+                            tokenError = true
+                        }
+                    },
+                    modifier = Modifier.testTag("btn_guardar_token")
+                ) {
+                    Text("Guardar cifrado")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { onShowTokenDialogChange(false) }) {
+                    Text("Cancelar")
+                }
+            }
+        )
     }
 }

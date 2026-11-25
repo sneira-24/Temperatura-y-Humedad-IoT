@@ -13,10 +13,11 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * Gestor de almacenamiento seguro conforme a ISO/IEC 27000 y 27400
- * Utiliza Android KeyStore con cifrado simétrico AES-256-GCM para proteger
- * credenciales, tokens de autorización y parámetros del enlace IoT sin
- * almacenar texto plano en disco ni en el código.
+ * Gestor de almacenamiento seguro conforme a ISO/IEC 27001 / 27002 (Control A.8.24 Uso de criptografía)
+ * y política de cero credenciales por defecto (sin secretos hardcodeados en el repositorio).
+ *
+ * Utiliza Android KeyStore respaldado por hardware (TEE/StrongBox cuando disponible) con cifrado
+ * autenticado AES-256-GCM para proteger el token de autorización y metadatos de sesión.
  */
 class SecureStorageManager(context: Context) {
 
@@ -29,10 +30,7 @@ class SecureStorageManager(context: Context) {
         private const val GCM_IV_LENGTH = 12
         private const val GCM_TAG_LENGTH = 128
 
-        // Claves de preferencias
         const val KEY_AUTH_TOKEN = "enc_auth_token"
-        const val KEY_WIFI_SSID = "enc_wifi_ssid"
-        const val KEY_DEFAULT_TOKEN = "SR_SEC_99"
     }
 
     private val prefs: SharedPreferences = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -41,9 +39,6 @@ class SecureStorageManager(context: Context) {
         ensureMasterKeyExists()
     }
 
-    /**
-     * Genera una clave AES-256 en el hardware de seguridad si aún no existe
-     */
     private fun ensureMasterKeyExists() {
         try {
             val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
@@ -77,33 +72,35 @@ class SecureStorageManager(context: Context) {
     }
 
     /**
-     * Cifra un valor sensible utilizando AES-256-GCM
+     * Cifra un valor sensible utilizando AES-256-GCM.
+     * Devuelve cadena vacía si falla el cifrado para nunca escribir texto plano en disco.
      */
     fun encrypt(plainText: String): String {
+        if (plainText.isEmpty()) return ""
         return try {
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.ENCRYPT_MODE, getSecretKey())
             val iv = cipher.iv
             val cipherText = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
 
-            // Empaqueta [IV (12 bytes) + CipherText] en Base64
             val combined = ByteArray(iv.size + cipherText.size)
             System.arraycopy(iv, 0, combined, 0, iv.size)
             System.arraycopy(cipherText, 0, combined, iv.size, cipherText.size)
             Base64.encodeToString(combined, Base64.NO_WRAP)
         } catch (e: Exception) {
-            Log.e(TAG, "Error al cifrar dato: ${e.message}", e)
-            plainText
+            Log.e(TAG, "Error al cifrar dato en KeyStore: ${e.message}", e)
+            ""
         }
     }
 
     /**
-     * Descifra un valor sensible protegido con AES-256-GCM
+     * Descifra un valor sensible protegido con AES-256-GCM.
      */
     fun decrypt(encryptedBase64: String): String {
+        if (encryptedBase64.isEmpty()) return ""
         return try {
             val combined = Base64.decode(encryptedBase64, Base64.NO_WRAP)
-            if (combined.size < GCM_IV_LENGTH) return ""
+            if (combined.size <= GCM_IV_LENGTH) return ""
 
             val iv = ByteArray(GCM_IV_LENGTH)
             System.arraycopy(combined, 0, iv, 0, GCM_IV_LENGTH)
@@ -124,25 +121,30 @@ class SecureStorageManager(context: Context) {
     }
 
     /**
-     * Guarda el token de autorización cifrado
+     * Guarda el token de autorización cifrado (sin almacenar valores por defecto)
      */
-    fun saveAuthToken(token: String) {
-        val encrypted = encrypt(token)
+    fun saveAuthToken(token: String): Boolean {
+        val clean = token.trim()
+        if (clean.isEmpty()) return false
+        val encrypted = encrypt(clean)
+        if (encrypted.isEmpty()) return false
         prefs.edit().putString(KEY_AUTH_TOKEN, encrypted).apply()
+        return true
     }
 
     /**
-     * Obtiene el token de autorización descifrado en memoria durante la sesión
+     * Obtiene el token de autorización descifrado o null si aún no ha sido provisionado por el usuario.
      */
-    fun getAuthToken(): String {
-        val encrypted = prefs.getString(KEY_AUTH_TOKEN, null)
-        return if (encrypted.isNullOrEmpty()) {
-            // Guardar token seguro por defecto la primera vez
-            saveAuthToken(KEY_DEFAULT_TOKEN)
-            KEY_DEFAULT_TOKEN
-        } else {
-            val decrypted = decrypt(encrypted)
-            decrypted.ifEmpty { KEY_DEFAULT_TOKEN }
-        }
+    fun getAuthToken(): String? {
+        val encrypted = prefs.getString(KEY_AUTH_TOKEN, null) ?: return null
+        if (encrypted.isEmpty()) return null
+        val decrypted = decrypt(encrypted)
+        return decrypted.ifEmpty { null }
+    }
+
+    fun hasAuthToken(): Boolean = !getAuthToken().isNullOrEmpty()
+
+    fun clearAuthToken() {
+        prefs.edit().remove(KEY_AUTH_TOKEN).apply()
     }
 }

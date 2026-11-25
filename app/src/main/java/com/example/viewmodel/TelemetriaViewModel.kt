@@ -9,20 +9,30 @@ import android.os.VibratorManager
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.local.AppDatabase
+import com.example.data.local.PendingCommandEntity
+import com.example.data.local.TelemetriaRepository
 import com.example.model.LecturaHistorica
+import com.example.model.MqttConnectionState
 import com.example.model.TelemetriaUiState
 import com.example.mqtt.MqttManager
 import com.example.security.SecureStorageManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.UUID
 import kotlin.random.Random
 
 data class TelemetriaScreenUiState(
@@ -32,7 +42,9 @@ data class TelemetriaScreenUiState(
     val brokerUri: String = "tcp://broker.hivemq.com:1883",
     val telemetryTopic: String = "inacap/ti3042/dupla_SR/rodrigotemp",
     val commandTopic: String = "inacap/ti3042/dupla_SR/rodrigocmd",
-    val isSecureStorageReady: Boolean = true
+    val isSecureStorageReady: Boolean = true,
+    val localCacheCount: Int = 0,
+    val pendingSyncCount: Int = 0
 )
 
 class TelemetriaViewModel(application: Application) : AndroidViewModel(application) {
@@ -42,26 +54,40 @@ class TelemetriaViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     private val secureStorage = SecureStorageManager(application.applicationContext)
+    private val database = AppDatabase.getInstance(application.applicationContext)
+    private val repository = TelemetriaRepository(database.telemetriaDao())
+
     val mqttManager = MqttManager()
 
-    private val _historial = MutableStateFlow<List<LecturaHistorica>>(emptyList())
     private val _isAutoSimulating = MutableStateFlow(false)
     private val _telemetryTopic = MutableStateFlow(mqttManager.telemetryTopic)
     private val _authToken = MutableStateFlow(secureStorage.getAuthToken())
 
     private var simulationJob: Job? = null
     private var lastAlertTimestamp: Long = 0L
+    private val syncMutex = Mutex()
 
     val screenState: StateFlow<TelemetriaScreenUiState> = combine(
         mqttManager.telemetriaState,
-        _historial,
+        repository.observeHistorial(50),
         _isAutoSimulating,
         _telemetryTopic,
-        _authToken
-    ) { telemetria, historial, isAutoSimulating, currentTopic, currentAuthToken ->
+        _authToken,
+        repository.observeTelemetryCount(),
+        repository.observePendingCommandsCount()
+    ) { values ->
+        val telemetria = values[0] as TelemetriaUiState
+        @Suppress("UNCHECKED_CAST")
+        val historial = values[1] as List<LecturaHistorica>
+        val isAutoSimulating = values[2] as Boolean
+        val currentTopic = values[3] as String
+        val currentAuthToken = values[4] as String?
+        val localCacheCount = values[5] as Int
+        val pendingSyncCount = values[6] as Int
+
         TelemetriaScreenUiState(
             telemetria = telemetria.copy(
-                authToken = currentAuthToken,
+                isTokenConfigured = !currentAuthToken.isNullOrBlank(),
                 telemetryTopic = currentTopic
             ),
             historial = historial,
@@ -69,7 +95,9 @@ class TelemetriaViewModel(application: Application) : AndroidViewModel(applicati
             brokerUri = mqttManager.serverUri,
             telemetryTopic = currentTopic,
             commandTopic = mqttManager.commandTopic,
-            isSecureStorageReady = true
+            isSecureStorageReady = true,
+            localCacheCount = localCacheCount,
+            pendingSyncCount = pendingSyncCount
         )
     }.stateIn(
         scope = viewModelScope,
@@ -78,82 +106,219 @@ class TelemetriaViewModel(application: Application) : AndroidViewModel(applicati
     )
 
     init {
-        // Conexión automática al broker MQTT
+        // 1. Restaurar última lectura local desde Room/SQLite si existe (Criterio 3.1.2.7)
+        viewModelScope.launch(Dispatchers.IO) {
+            val latest = repository.observeLatestTelemetry().firstOrNull()
+            if (latest != null) {
+                mqttManager.restoreCachedReading(
+                    temp = latest.temp,
+                    hum = latest.hum,
+                    st = latest.st,
+                    actuatorState = latest.actuatorState,
+                    uTemp = latest.uTemp,
+                    uHum = latest.uHum,
+                    originalTimestamp = latest.receivedAt,
+                    wasEspCached = latest.isCachedFromEsp
+                )
+            }
+        }
+
+        // 2. Iniciar conexión MQTT (si falla, arranca backoff exponencial automático)
         mqttManager.connect()
 
-        // Observar flujo de telemetría y actualizar historial
-        viewModelScope.launch {
-            mqttManager.telemetriaState.collect { lectura ->
-                if (lectura.timestamp > 0L) {
-                    _historial.update { currentList ->
-                        val nuevaLectura = LecturaHistorica(
-                            temp = lectura.temp,
-                            hum = lectura.hum,
-                            st = lectura.st,
-                            actuatorState = lectura.actuatorState,
-                            timestamp = lectura.timestamp
-                        )
-                        listOf(nuevaLectura) + currentList.take(29)
-                    }
+        // 3. Persistir cada paquete validado en Room/SQLite sin duplicados (SharedFlow no conflado)
+        viewModelScope.launch(Dispatchers.IO) {
+            mqttManager.validatedPackets.collect { packet ->
+                val inserted = repository.saveTelemetryIfNew(
+                    bootId = packet.bootId,
+                    espSeq = packet.espSeq,
+                    temp = packet.temp,
+                    hum = packet.hum,
+                    st = packet.st,
+                    actuatorState = packet.actuatorState ?: mqttManager.telemetriaState.value.actuatorState,
+                    uTemp = packet.uTemp ?: mqttManager.telemetriaState.value.dynamicThreshold,
+                    uHum = packet.uHum ?: mqttManager.telemetriaState.value.dynamicHumidityThreshold,
+                    receivedAt = packet.receivedAt,
+                    isCachedFromEsp = packet.isCachedFromEsp
+                )
 
-                    if (lectura.isAlert && lectura.timestamp != lastAlertTimestamp) {
-                        lastAlertTimestamp = lectura.timestamp
-                        triggerAlertVibration()
+                if (inserted && packet.st.trim().equals("alerta", ignoreCase = true) && packet.receivedAt != lastAlertTimestamp) {
+                    lastAlertTimestamp = packet.receivedAt
+                    triggerAlertVibration()
+                }
+            }
+        }
+
+        // 4. Sincronizar comandos pendientes de Room en FIFO al recuperar conexión MQTT
+        viewModelScope.launch(Dispatchers.IO) {
+            mqttManager.telemetriaState
+                .map { it.connectionState is MqttConnectionState.Connected }
+                .distinctUntilChanged()
+                .collect { connected ->
+                    if (connected) {
+                        flushPendingCommands()
                     }
                 }
+        }
+
+        // 5. Monitor de disponibilidad del ESP32 cada 1 segundo (detecta apagado > 10s y recuperación)
+        viewModelScope.launch(Dispatchers.IO) {
+            while (isActive) {
+                delay(1000L)
+                mqttManager.updateEsp32Liveness()
             }
         }
     }
 
     // =========================================================================
-    // BLOQUE A: ACCIONES DE CONTROL BIDIRECCIONAL (APP -> ESP32)
+    // BLOQUE A y D: CONTROL BIDIRECCIONAL + COLA OFFLINE ROOM (3.1.2.5, 3.1.2.7)
     // =========================================================================
 
-    /**
-     * Envía instrucción para accionar el actuador físico (LED GPIO 2 / Relé)
-     */
     fun sendActuatorCommand(enable: Boolean) {
-        val token = _authToken.value
-        mqttManager.sendActuatorCommand(enable = enable, token = token)
+        val token = _authToken.value.orEmpty()
+        val payload = mqttManager.buildActuatorPayload(enable = enable, token = token)
+        sendOrQueueCommand(
+            cmdName = if (enable) "ACTUADOR:1" else "ACTUADOR:0",
+            payload = payload,
+            sendingLabel = "Enviando ACTUADOR:${if (enable) 1 else 0}..."
+        )
     }
 
     /**
-     * Envía instrucción para configurar el umbral de temperatura en el firmware
+     * Envía el umbral sin recortar localmente para permitir que el ESP32 valide
+     * y responda ERR:OUT_OF_RANGE si está fuera de 10..60°C (Criterio 3.1.3.9).
      */
     fun sendThresholdCommand(threshold: Double) {
-        val token = _authToken.value
-        mqttManager.sendSetThresholdCommand(threshold = threshold, token = token)
+        val token = _authToken.value.orEmpty()
+        val payload = mqttManager.buildThresholdPayload(threshold = threshold, token = token)
+        sendOrQueueCommand(
+            cmdName = "SET_UMBRAL:$threshold",
+            payload = payload,
+            sendingLabel = "Enviando umbral Temp ${threshold}°C..."
+        )
     }
 
     /**
-     * Envía instrucción para configurar el umbral de humedad en el firmware
+     * Envía el umbral de humedad sin recortar localmente para validación en firmware (20..95%).
      */
     fun sendHumidityThresholdCommand(threshold: Double) {
-        val token = _authToken.value
-        mqttManager.sendSetHumidityThresholdCommand(threshold = threshold, token = token)
+        val token = _authToken.value.orEmpty()
+        val payload = mqttManager.buildHumidityThresholdPayload(threshold = threshold, token = token)
+        sendOrQueueCommand(
+            cmdName = "SET_UMBRAL_HUM:$threshold",
+            payload = payload,
+            sendingLabel = "Enviando umbral Hum ${threshold}%..."
+        )
     }
 
-    /**
-     * Envía verificación de conectividad PING
-     */
     fun sendPingCommand() {
-        val token = _authToken.value
-        mqttManager.sendPingCommand(token = token)
+        val token = _authToken.value.orEmpty()
+        val payload = mqttManager.buildPingPayload(token = token)
+        sendOrQueueCommand(
+            cmdName = "PING",
+            payload = payload,
+            sendingLabel = "Enviando PING al ESP32..."
+        )
+    }
+
+    /**
+     * Prueba de rúbrica (Demo 9 min): envía un comando inexistente al ESP32 para
+     * demostrar que rechaza con ERR:UNKNOWN_COMMAND sin accionar hardware.
+     */
+    fun sendUnknownCommandTest() {
+        val token = _authToken.value.orEmpty()
+        val payload = mqttManager.buildUnknownCommandTestPayload(token = token)
+        viewModelScope.launch(Dispatchers.IO) {
+            mqttManager.updatePendingAckStatus("Enviando prueba comando inexistente...", isError = false)
+            val sent = mqttManager.publishCommandSync(payload)
+            if (!sent) {
+                mqttManager.updatePendingAckStatus("ERR:NO_CONEXION_BROKER (Conecta para prueba en vivo)", isError = true)
+            }
+        }
+    }
+
+    /**
+     * Prueba de rúbrica (Demo 9 min): envía un valor fuera de rango (99.0 °C)
+     * para demostrar que el firmware lo rechaza con ERR:OUT_OF_RANGE.
+     */
+    fun sendOutOfRangeTest() {
+        val token = _authToken.value.orEmpty()
+        val payload = mqttManager.buildThresholdPayload(threshold = 99.0, token = token)
+        viewModelScope.launch(Dispatchers.IO) {
+            mqttManager.updatePendingAckStatus("Enviando prueba fuera de rango (99.0 °C)...", isError = false)
+            val sent = mqttManager.publishCommandSync(payload)
+            if (!sent) {
+                mqttManager.updatePendingAckStatus("ERR:NO_CONEXION_BROKER (Conecta para prueba en vivo)", isError = true)
+            }
+        }
+    }
+
+    private fun sendOrQueueCommand(cmdName: String, payload: String, sendingLabel: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            mqttManager.updatePendingAckStatus(sendingLabel, isError = false)
+            val published = mqttManager.publishCommandSync(payload)
+            if (!published) {
+                val pending = PendingCommandEntity(
+                    commandId = UUID.randomUUID().toString(),
+                    cmdName = cmdName,
+                    topic = mqttManager.commandTopic,
+                    payload = payload,
+                    createdAt = System.currentTimeMillis()
+                )
+                repository.enqueuePendingCommand(pending)
+                mqttManager.updatePendingAckStatus(
+                    "Sin conexión: '$cmdName' guardado en Room/SQLite para sincronizar al volver",
+                    isError = false
+                )
+            }
+        }
+    }
+
+    private suspend fun flushPendingCommands() {
+        syncMutex.withLock {
+            val pendingList = repository.getPendingCommands()
+            if (pendingList.isEmpty()) return
+
+            Log.i(TAG, "Sincronizando ${pendingList.size} comando(s) pendientes desde Room...")
+            var syncedCount = 0
+            for (item in pendingList) {
+                if (!mqttManager.isConnected) break
+                val published = mqttManager.publishCommandSync(item.payload, item.topic)
+                if (published) {
+                    repository.markCommandSynced(item.commandId)
+                    syncedCount += 1
+                    delay(150L)
+                } else {
+                    repository.incrementCommandRetry(item.commandId)
+                    break
+                }
+            }
+            if (syncedCount > 0) {
+                mqttManager.updatePendingAckStatus(
+                    "Sincronización automática: $syncedCount orden(es) enviada(s) desde SQLite",
+                    isError = false
+                )
+            }
+        }
     }
 
     // =========================================================================
-    // BLOQUE D: GESTIÓN SEGURA DE CREDENCIALES (ISO 27000 / 27400)
+    // BLOQUE E: GESTIÓN SEGURA DE CREDENCIALES SIN DEFAULTS (3.1.4.11)
     // =========================================================================
 
-    /**
-     * Actualiza y persiste el token de autorización en el Android KeyStore cifrado con AES-256-GCM
-     */
-    fun updateAuthToken(newToken: String) {
+    fun updateAuthToken(newToken: String): Boolean {
         val cleanToken = newToken.trim()
-        if (cleanToken.isNotEmpty()) {
-            secureStorage.saveAuthToken(cleanToken)
+        if (cleanToken.isEmpty()) return false
+        val saved = secureStorage.saveAuthToken(cleanToken)
+        if (saved) {
             _authToken.value = cleanToken
         }
+        return saved
+    }
+
+    fun clearAuthToken() {
+        secureStorage.clearAuthToken()
+        _authToken.value = null
     }
 
     fun reconnect() {
@@ -161,7 +326,7 @@ class TelemetriaViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun disconnect() {
-        mqttManager.disconnect()
+        mqttManager.disconnect(manual = true)
     }
 
     fun updateTopic(newTopic: String) {
@@ -216,7 +381,9 @@ class TelemetriaViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun clearHistorial() {
-        _historial.value = emptyList()
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.clearHistorial()
+        }
     }
 
     private fun triggerAlertVibration() {
@@ -240,6 +407,6 @@ class TelemetriaViewModel(application: Application) : AndroidViewModel(applicati
     override fun onCleared() {
         super.onCleared()
         simulationJob?.cancel()
-        mqttManager.disconnect()
+        mqttManager.disconnect(manual = true)
     }
 }
