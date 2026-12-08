@@ -17,7 +17,7 @@ class TelemetriaParserTest {
     fun testTelemetriaUiStateAlertLogic() {
         val normalState = TelemetriaUiState(
             temp = 24.5,
-            hum = 60.0,
+            turb = 60.0,
             st = "normal",
             timestamp = 1000L
         )
@@ -26,7 +26,7 @@ class TelemetriaParserTest {
 
         val alertState = TelemetriaUiState(
             temp = 41.2,
-            hum = 92.0,
+            turb = 92.0,
             st = "alerta",
             timestamp = 2000L
         )
@@ -34,7 +34,7 @@ class TelemetriaParserTest {
 
         val caseInsensitiveAlert = TelemetriaUiState(
             temp = 38.0,
-            hum = 80.0,
+            turb = 80.0,
             st = " ALERTA ",
             timestamp = 3000L
         )
@@ -66,14 +66,14 @@ class TelemetriaParserTest {
     fun testLecturaHistoricaModel() {
         val lectura = LecturaHistorica(
             temp = 22.0,
-            hum = 55.0,
+            turb = 55.0,
             st = "normal",
             actuatorState = true,
             timestamp = 5000L,
             isCachedFromEsp = true
         )
         assertEquals(22.0, lectura.temp, 0.001)
-        assertEquals(55.0, lectura.hum, 0.001)
+        assertEquals(55.0, lectura.turb, 0.001)
         assertEquals("normal", lectura.st)
         assertTrue(lectura.actuatorState)
         assertTrue(lectura.isCachedFromEsp)
@@ -84,12 +84,12 @@ class TelemetriaParserTest {
     fun testJsonIntegrityValidationRejectsCorruptOrIncompleteFrames() {
         // Trama válida completa
         val valid = TelemetryProtocol.parseValidTelemetry(
-            """{"temp":25.4,"hum":61.0,"st":"normal","act":1,"u_temp":40.0,"u_hum":80.0,"boot":"A1B2C3D4","seq":7,"cached":true}""",
+            """{"temp":25.4,"turb":61.0,"st":"normal","act":1,"u_temp":40.0,"u_turb":50.0,"boot":"A1B2C3D4","seq":7,"cached":true}""",
             nowMillis = 12345L
         )
         assertNotNull(valid)
         assertEquals(25.4, valid!!.temp, 0.001)
-        assertEquals(61.0, valid.hum, 0.001)
+        assertEquals(61.0, valid.turb, 0.001)
         assertEquals("normal", valid.st)
         assertEquals(true, valid.actuatorState)
         assertEquals("A1B2C3D4", valid.bootId)
@@ -97,13 +97,13 @@ class TelemetriaParserTest {
         assertTrue(valid.isCachedFromEsp)
 
         // Tramas cortadas / corruptas / campos faltantes / fuera de rango físico -> descartadas
-        assertNull(TelemetryProtocol.parseValidTelemetry("""{"temp":24.5,"hum":60"""))
+        assertNull(TelemetryProtocol.parseValidTelemetry("""{"temp":24.5,"turb":60"""))
         assertNull(TelemetryProtocol.parseValidTelemetry("""texto plano invalido"""))
         assertNull(TelemetryProtocol.parseValidTelemetry("""{"temp":24.5,"st":"normal"}"""))
-        assertNull(TelemetryProtocol.parseValidTelemetry("""{"temp":"no_num","hum":60,"st":"normal"}"""))
-        assertNull(TelemetryProtocol.parseValidTelemetry("""{"temp":999.0,"hum":60,"st":"normal"}"""))
-        assertNull(TelemetryProtocol.parseValidTelemetry("""{"temp":25.0,"hum":150.0,"st":"normal"}"""))
-        assertNull(TelemetryProtocol.parseValidTelemetry("""{"temp":25.0,"hum":60.0,"st":""}"""))
+        assertNull(TelemetryProtocol.parseValidTelemetry("""{"temp":"no_num","turb":60,"st":"normal"}"""))
+        assertNull(TelemetryProtocol.parseValidTelemetry("""{"temp":999.0,"turb":60,"st":"normal"}"""))
+        assertNull(TelemetryProtocol.parseValidTelemetry("""{"temp":25.0,"turb":5000.0,"st":"normal"}"""))
+        assertNull(TelemetryProtocol.parseValidTelemetry("""{"temp":25.0,"turb":60.0,"st":""}"""))
     }
 
     @Test

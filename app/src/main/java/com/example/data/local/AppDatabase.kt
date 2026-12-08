@@ -10,7 +10,7 @@ import androidx.room.RoomDatabase
         TelemetriaEntity::class,
         PendingCommandEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -27,7 +27,10 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "dupla_sr_telemetria.db"
-                ).build().also { INSTANCE = it }
+                )
+                    // v2: columnas hum -> turb (temperatura y turbidez). Solo es caché local.
+                    .fallbackToDestructiveMigration()
+                    .build().also { INSTANCE = it }
             }
         }
     }

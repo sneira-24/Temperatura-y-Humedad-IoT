@@ -63,7 +63,7 @@ import java.util.Locale
 
 /**
  * TarjetaTelemetria:
- * - Muestra temperatura y humedad del sensor DHT11 en tarjetas grandes.
+ * - Muestra temperatura (DS18B20) y turbidez (SEN0189) del agua en tarjetas grandes.
  * - Si 'st' es 'alerta', pinta el fondo con acento rojo de alerta.
  * - Refleja el estado del LED en GPIO 2 del ESP32.
  * - Muestra hora exacta (actual o de caché SQLite) y "Recibido hace X seg" en tiempo real.
@@ -174,14 +174,14 @@ fun TarjetaTelemetria(
                     )
                     Column {
                         Text(
-                            text = "NODO ESP32 · DHT11 (GPIO 4)",
+                            text = "NODO ESP32 · DS18B20 (GPIO 4) + TURBIDEZ (GPIO 34)",
                             style = MaterialTheme.typography.labelSmall,
                             color = if (isAlert) Color(0xFFFCA5A5) else MaterialTheme.colorScheme.onSurfaceVariant,
                             fontWeight = FontWeight.Bold,
                             letterSpacing = 1.1.sp
                         )
                         Text(
-                            text = "Límites: Temp > ${String.format(Locale.US, "%.1f", state.dynamicThreshold)}°C · Hum > ${String.format(Locale.US, "%.0f", state.dynamicHumidityThreshold)}%",
+                            text = "Límites: Temp > ${String.format(Locale.US, "%.1f", state.dynamicThreshold)}°C · Turb > ${String.format(Locale.US, "%.0f", state.dynamicTurbidityThreshold)} NTU",
                             style = MaterialTheme.typography.labelSmall,
                             fontSize = 10.sp,
                             color = if (isAlert) Color(0xFFF87171) else MaterialTheme.colorScheme.outline
@@ -260,7 +260,7 @@ fun TarjetaTelemetria(
                 }
             }
 
-            // Tarjetas grandes de Temperatura y Humedad
+            // Tarjetas grandes de Temperatura y Turbidez
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -278,14 +278,14 @@ fun TarjetaTelemetria(
                 )
 
                 SensorMetricCard(
-                    title = "Humedad",
-                    valueText = if (state.hasReceivedData) String.format(Locale.US, "%.1f", state.hum) else "--.-",
-                    unit = "%",
+                    title = "Turbidez",
+                    valueText = if (state.hasReceivedData) String.format(Locale.US, "%.1f", state.turb) else "--.-",
+                    unit = "NTU",
                     icon = Icons.Filled.WaterDrop,
-                    accentColor = if (state.hum > state.dynamicHumidityThreshold) Color(0xFFEF4444) else Color(0xFF06B6D4),
-                    isExceeded = state.hasReceivedData && state.hum > state.dynamicHumidityThreshold,
+                    accentColor = if (state.turb > state.dynamicTurbidityThreshold) Color(0xFFEF4444) else Color(0xFF06B6D4),
+                    isExceeded = state.hasReceivedData && state.turb > state.dynamicTurbidityThreshold,
                     isAlert = isAlert,
-                    testTag = "card_humedad",
+                    testTag = "card_turbidez",
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -395,14 +395,14 @@ fun TarjetaTelemetria(
             // Banner explicativo si está en alerta (usando umbrales dinámicos reales)
             AnimatedVisibility(visible = isAlert) {
                 val tLim = String.format(Locale.US, "%.1f", state.dynamicThreshold)
-                val hLim = String.format(Locale.US, "%.0f", state.dynamicHumidityThreshold)
+                val hLim = String.format(Locale.US, "%.0f", state.dynamicTurbidityThreshold)
                 val alertaDetalle = when {
-                    state.temp > state.dynamicThreshold && state.hum > state.dynamicHumidityThreshold ->
-                        "¡Temperatura (>${tLim}°C) y Humedad (>${hLim}%) excedidas! LED en GPIO 2 encendido."
+                    state.temp > state.dynamicThreshold && state.turb > state.dynamicTurbidityThreshold ->
+                        "¡Temperatura (>${tLim}°C) y Turbidez (>${hLim} NTU) excedidas! LED en GPIO 2 encendido."
                     state.temp > state.dynamicThreshold ->
                         "¡Temperatura de ${String.format(Locale.US, "%.1f", state.temp)}°C supera límite (${tLim}°C)! LED en GPIO 2 encendido."
-                    state.hum > state.dynamicHumidityThreshold ->
-                        "¡Humedad de ${String.format(Locale.US, "%.1f", state.hum)}% supera límite (${hLim}%)! LED en GPIO 2 encendido."
+                    state.turb > state.dynamicTurbidityThreshold ->
+                        "¡Turbidez de ${String.format(Locale.US, "%.1f", state.turb)} NTU supera límite (${hLim} NTU)! LED en GPIO 2 encendido."
                     else ->
                         "Alerta reportada por ESP32. LED en GPIO 2 encendido."
                 }

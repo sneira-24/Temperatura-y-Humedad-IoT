@@ -53,7 +53,7 @@ import java.util.Locale
 
 /**
  * Panel de Control Bidireccional App <-> ESP32
- * - Ajuste dinámico de umbrales de Temperatura y Humedad (Slider o Entrada Manual sin recorte para probar rechazo en ESP32)
+ * - Ajuste dinámico de umbrales de Temperatura y Turbidez (Slider o Entrada Manual sin recorte para probar rechazo en ESP32)
  * - Confirmación inmediata en la misma sesión (ACK / ERR) con hora exacta
  * - Pruebas de protocolo para demostración (Ping, Comando inexistente, Valor fuera de rango)
  */
@@ -63,7 +63,7 @@ fun BidirectionalControlCard(
     state: TelemetriaUiState,
     pendingSyncCount: Int,
     onSendThreshold: (Double) -> Unit,
-    onSendHumidityThreshold: (Double) -> Unit,
+    onSendTurbidityThreshold: (Double) -> Unit,
     onSendPing: () -> Unit,
     onSendUnknownCommandTest: () -> Unit,
     onSendOutOfRangeTest: () -> Unit,
@@ -77,13 +77,13 @@ fun BidirectionalControlCard(
     }
     var tempFormatError by remember { mutableStateOf(false) }
 
-    var humSliderValue by remember(state.dynamicHumidityThreshold) {
-        mutableFloatStateOf(state.dynamicHumidityThreshold.toFloat().coerceIn(20f, 95f))
+    var turbSliderValue by remember(state.dynamicTurbidityThreshold) {
+        mutableFloatStateOf(state.dynamicTurbidityThreshold.toFloat().coerceIn(1f, 1000f))
     }
-    var humTextInput by remember(state.dynamicHumidityThreshold) {
-        mutableStateOf(String.format(Locale.US, "%.0f", state.dynamicHumidityThreshold))
+    var turbTextInput by remember(state.dynamicTurbidityThreshold) {
+        mutableStateOf(String.format(Locale.US, "%.0f", state.dynamicTurbidityThreshold))
     }
-    var humFormatError by remember { mutableStateOf(false) }
+    var turbFormatError by remember { mutableStateOf(false) }
 
     val formattedAckHour = remember(state.lastAckTimestamp) {
         if (state.lastAckTimestamp > 0L) {
@@ -129,7 +129,7 @@ fun BidirectionalControlCard(
             }
 
             Text(
-                text = "Ajusta los umbrales de alerta en el ESP32 por '${state.commandTopic}' y recibe confirmación ACK/ERR con hora exacta. El LED (GPIO 2) se enciende solo ante alerta de temperatura, humedad o ambas.",
+                text = "Ajusta los umbrales de alerta en el ESP32 por '${state.commandTopic}' y recibe confirmación ACK/ERR con hora exacta. El LED (GPIO 2) se enciende solo ante alerta de temperatura, turbidez o ambas.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -261,7 +261,7 @@ fun BidirectionalControlCard(
             }
 
             // =========================================================================
-            // 3. Umbral de Humedad (Slider + Entrada Manual sin recorte)
+            // 3. Umbral de Turbidez (Slider + Entrada Manual sin recorte)
             // =========================================================================
             Surface(
                 shape = RoundedCornerShape(12.dp),
@@ -288,13 +288,13 @@ fun BidirectionalControlCard(
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
-                                text = "Umbral Alerta Humedad",
+                                text = "Umbral Alerta Turbidez",
                                 style = MaterialTheme.typography.bodySmall,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
                         Text(
-                            text = "Activo: ${String.format(Locale.US, "%.0f", state.dynamicHumidityThreshold)} %",
+                            text = "Activo: ${String.format(Locale.US, "%.0f", state.dynamicTurbidityThreshold)} NTU",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary
@@ -302,15 +302,14 @@ fun BidirectionalControlCard(
                     }
 
                     Slider(
-                        value = humSliderValue,
+                        value = turbSliderValue,
                         onValueChange = {
-                            humSliderValue = it
-                            humTextInput = String.format(Locale.US, "%.0f", it)
-                            humFormatError = false
+                            turbSliderValue = it
+                            turbTextInput = String.format(Locale.US, "%.0f", it)
+                            turbFormatError = false
                         },
-                        valueRange = 20f..95f,
-                        steps = 75,
-                        modifier = Modifier.fillMaxWidth().testTag("slider_umbral_hum")
+                        valueRange = 1f..1000f,
+                        modifier = Modifier.fillMaxWidth().testTag("slider_umbral_turb")
                     )
 
                     Row(
@@ -319,32 +318,32 @@ fun BidirectionalControlCard(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         OutlinedTextField(
-                            value = humTextInput,
+                            value = turbTextInput,
                             onValueChange = { input ->
-                                humTextInput = input
-                                humFormatError = false
+                                turbTextInput = input
+                                turbFormatError = false
                                 val parsed = input.toDoubleOrNull()
-                                if (parsed != null && parsed in 20.0..95.0) {
-                                    humSliderValue = parsed.toFloat()
+                                if (parsed != null && parsed in 1.0..1000.0) {
+                                    turbSliderValue = parsed.toFloat()
                                 }
                             },
-                            label = { Text("Ingresar % (20-95)") },
-                            isError = humFormatError,
+                            label = { Text("Ingresar NTU (1-1000)") },
+                            isError = turbFormatError,
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            modifier = Modifier.weight(1f).testTag("input_manual_hum")
+                            modifier = Modifier.weight(1f).testTag("input_manual_turb")
                         )
 
                         FilledTonalButton(
                             onClick = {
-                                val parsed = humTextInput.replace(",", ".").toDoubleOrNull()
+                                val parsed = turbTextInput.replace(",", ".").toDoubleOrNull()
                                 if (parsed == null) {
-                                    humFormatError = true
+                                    turbFormatError = true
                                 } else {
-                                    onSendHumidityThreshold(Math.round(parsed * 10.0) / 10.0)
+                                    onSendTurbidityThreshold(Math.round(parsed * 10.0) / 10.0)
                                 }
                             },
-                            modifier = Modifier.testTag("btn_enviar_umbral_hum")
+                            modifier = Modifier.testTag("btn_enviar_umbral_turb")
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Send,
@@ -352,7 +351,7 @@ fun BidirectionalControlCard(
                                 modifier = Modifier.size(14.dp)
                             )
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Aplicar %", fontSize = 11.sp)
+                            Text("Aplicar NTU", fontSize = 11.sp)
                         }
                     }
                 }

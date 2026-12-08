@@ -16,7 +16,7 @@ sealed interface MqttConnectionState {
 data class LecturaHistorica(
     val id: Long = System.currentTimeMillis(),
     val temp: Double,
-    val hum: Double,
+    val turb: Double,
     val st: String,
     val actuatorState: Boolean = false,
     val timestamp: Long = System.currentTimeMillis(),
@@ -30,11 +30,11 @@ data class LecturaHistorica(
  */
 data class ValidTelemetryPacket(
     val temp: Double,
-    val hum: Double,
+    val turb: Double,
     val st: String,
     val actuatorState: Boolean?,
     val uTemp: Double?,
-    val uHum: Double?,
+    val uTurb: Double?,
     val bootId: String,
     val espSeq: Long,
     val isCachedFromEsp: Boolean,
@@ -47,7 +47,7 @@ data class ValidTelemetryPacket(
  */
 data class TelemetriaUiState(
     val temp: Double = 0.0,
-    val hum: Double = 0.0,
+    val turb: Double = 0.0,
     val st: String = "esperando",
     val timestamp: Long = 0L,
     val connectionState: MqttConnectionState = MqttConnectionState.Disconnected,
@@ -57,7 +57,7 @@ data class TelemetriaUiState(
     // Control Bidireccional (Bloque A y B)
     val actuatorState: Boolean = false,
     val dynamicThreshold: Double = 40.0,
-    val dynamicHumidityThreshold: Double = 80.0,
+    val dynamicTurbidityThreshold: Double = 50.0,
     val lastAckMessage: String = "",
     val lastAckTimestamp: Long = 0L,
     val isAckError: Boolean = false,

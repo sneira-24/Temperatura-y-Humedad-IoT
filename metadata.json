@@ -1,6 +1,6 @@
 {
   "name": "Telemetría IoT",
-  "description": "Monitor de telemetría IoT MQTT para ESP32 con sensor DHT11 y LED en GPIO 2, broker HiveMQ, visualización de temperatura, humedad y alertas en tiempo real.",
+  "description": "Monitor de telemetría IoT MQTT para ESP32 con sensores de temperatura (DS18B20) y turbidez (SEN0189) para un estanque de salmones, LED en GPIO 2, broker HiveMQ, visualización de temperatura, turbidez y alertas en tiempo real.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

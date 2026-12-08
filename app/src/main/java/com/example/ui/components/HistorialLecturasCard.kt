@@ -213,7 +213,7 @@ private fun HistorialRowItem(lectura: LecturaHistorica) {
                 color = if (isAlert) Color(0xFFEF4444) else MaterialTheme.colorScheme.onSurface
             )
             Text(
-                text = "${lectura.hum}%",
+                text = "${lectura.turb} NTU",
                 style = MaterialTheme.typography.bodySmall,
                 fontWeight = FontWeight.Bold,
                 color = if (isAlert) Color(0xFFEF4444) else MaterialTheme.colorScheme.onSurface

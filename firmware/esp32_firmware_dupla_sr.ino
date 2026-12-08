@@ -14,7 +14,8 @@
 #include <WiFi.h>
 #include <PubSubClient.h>
 #include <ArduinoJson.h>
-#include <DHT.h>
+#include <OneWire.h>
+#include <DallasTemperature.h>
 #include <Preferences.h>
 
 #if __has_include("secrets.h")
@@ -37,10 +38,18 @@ const char* TOPICO_CMD = "inacap/ti3042/dupla_SR/rodrigocmd";
 WiFiClient espClient;
 PubSubClient client(espClient);
 
-// --- Sensor DHT11 y Actuador LED ---
-#define DHTPIN 4
-#define DHTTYPE DHT11
-DHT dht(DHTPIN, DHTTYPE);
+// --- Sensores de agua (DS18B20 + turbidez SEN0189) y Actuador LED ---
+// MODO_SIMULACION = 1: genera temperatura y turbidez simuladas (sin sensores conectados).
+// MODO_SIMULACION = 0: lee el DS18B20 (GPIO 4) y el sensor de turbidez SEN0189 (GPIO 34).
+#define MODO_SIMULACION 1
+
+#define ONE_WIRE_PIN 4        // DS18B20 DATA (pull-up 4,7 kOhm a 3.3 V)
+#define TURB_PIN 34           // Salida analógica SEN0189 vía divisor 10k/20k (ADC1, compatible con Wi-Fi)
+#define TURB_MUESTRAS 10      // Promedio de muestras para reducir ruido
+#define DIVISOR_FACTOR 1.5f   // (10k + 20k) / 20k: recupera el voltaje real del sensor (0-4.5 V)
+
+OneWire oneWire(ONE_WIRE_PIN);
+DallasTemperature ds18b20(&oneWire);
 
 #define LED_PIN 2
 
@@ -50,20 +59,55 @@ String cfgPass = "";
 
 // --- Variables de Control y Umbrales Dinámicos ---
 float TEMP_LIMITE = 40.0;
-float HUM_LIMITE  = 80.0;
+float TURB_LIMITE = 50.0;   // NTU
 
 float ultimaTemp = NAN;
-float ultimaHum  = NAN;
+float ultimaTurb = NAN;
 
-// Evalúa alerta de temperatura, humedad o ambas y acciona el LED GPIO 2 exclusivamente por alerta
+// Evalúa alerta de temperatura, turbidez o ambas y acciona el LED GPIO 2 exclusivamente por alerta
 bool evaluarYActualizarLedAlerta() {
-  if (isnan(ultimaTemp) || isnan(ultimaHum)) {
+  if (isnan(ultimaTemp) || isnan(ultimaTurb)) {
     digitalWrite(LED_PIN, LOW);
     return false;
   }
-  bool enAlerta = (ultimaTemp > TEMP_LIMITE) || (ultimaHum > HUM_LIMITE);
+  bool enAlerta = (ultimaTemp > TEMP_LIMITE) || (ultimaTurb > TURB_LIMITE);
   digitalWrite(LED_PIN, enAlerta ? HIGH : LOW);
   return enAlerta;
+}
+
+// --- Lectura de sensores ---
+// Temperatura del agua en °C. Devuelve NAN si la lectura no es válida.
+float leerTemperaturaAgua() {
+#if MODO_SIMULACION
+  return 12.0f + random(-150, 151) / 100.0f;   // ~10.5 a 13.5 °C (rango típico salmón)
+#else
+  ds18b20.requestTemperatures();
+  float t = ds18b20.getTempCByIndex(0);
+  if (t == DEVICE_DISCONNECTED_C) return NAN;
+  return t;
+#endif
+}
+
+// Turbidez en NTU (0-3000). Devuelve NAN si la lectura no es válida.
+float leerTurbidez() {
+#if MODO_SIMULACION
+  return 20.0f + random(-800, 801) / 100.0f;   // ~12 a 28 NTU
+#else
+  uint32_t sumaMv = 0;
+  for (int i = 0; i < TURB_MUESTRAS; i++) {
+    sumaMv += analogReadMilliVolts(TURB_PIN);
+    delay(2);
+  }
+  float voltaje = (sumaMv / (float)TURB_MUESTRAS) / 1000.0f * DIVISOR_FACTOR;
+  if (voltaje < 0.1f) return NAN;              // Sensor desconectado
+  if (voltaje >= 4.2f) return 0.0f;            // Agua limpia (fuera de la curva)
+  if (voltaje < 2.5f) return 3000.0f;          // Turbidez máxima de la curva
+  // Curva de calibración DFRobot SEN0189 (ajustar con muestras de referencia)
+  float ntu = -1120.4f * voltaje * voltaje + 5742.3f * voltaje - 4352.9f;
+  if (ntu < 0.0f) ntu = 0.0f;
+  if (ntu > 3000.0f) ntu = 3000.0f;
+  return ntu;
+#endif
 }
 
 // --- Identificador de sesión de arranque y secuencia monotónica (deduplicación Room) ---
@@ -94,7 +138,7 @@ const uint8_t MAX_FLASH_RECORDS = 30;
 
 struct __attribute__((packed)) FlashReading {
   int16_t tempX10;     // Ej: 245 = 24.5 °C
-  int16_t humX10;      // Ej: 620 = 62.0 %
+  int16_t turbX10;     // Ej: 255 = 25.5 NTU (máx 30000 = 3000 NTU)
   uint8_t flags;       // bit0: alerta (1=alerta), bit1: actuador (1=ON)
   uint8_t reserved;
   uint16_t seq;
@@ -197,10 +241,10 @@ void initFlashBuffer() {
   Serial.printf("[NVS] Buffer offline listo (%u/%u lecturas pendientes).\n", bufCount, MAX_FLASH_RECORDS);
 }
 
-void pushToFlashBuffer(float temp, float hum, bool alerta, bool actOn, uint16_t seq) {
+void pushToFlashBuffer(float temp, float turb, bool alerta, bool actOn, uint16_t seq) {
   FlashReading rec;
   rec.tempX10 = (int16_t)round(temp * 10.0f);
-  rec.humX10  = (int16_t)round(hum * 10.0f);
+  rec.turbX10 = (int16_t)round(turb * 10.0f);
   rec.flags   = (alerta ? 0x01 : 0x00) | (actOn ? 0x02 : 0x00);
   rec.reserved = 0;
   rec.seq     = seq;
@@ -223,8 +267,8 @@ void pushToFlashBuffer(float temp, float hum, bool alerta, bool actOn, uint16_t 
   nvsBuf.putUChar("tail", bufTail);
   nvsBuf.putUChar("count", bufCount);
 
-  Serial.printf("[NVS] Guardado offline #%u (T=%.1f H=%.1f) -> %u/%u ocupados.\n",
-                seq, temp, hum, bufCount, MAX_FLASH_RECORDS);
+  Serial.printf("[NVS] Guardado offline #%u (T=%.1f Turb=%.1f) -> %u/%u ocupados.\n",
+                seq, temp, turb, bufCount, MAX_FLASH_RECORDS);
 }
 
 void drainOneFlashRecord() {
@@ -241,11 +285,11 @@ void drainOneFlashRecord() {
 
     StaticJsonDocument<224> doc;
     doc["temp"]   = rec.tempX10 / 10.0f;
-    doc["hum"]    = rec.humX10 / 10.0f;
+    doc["turb"]   = rec.turbX10 / 10.0f;
     doc["st"]     = alerta ? "alerta" : "normal";
     doc["act"]    = actOn ? 1 : 0;
     doc["u_temp"] = TEMP_LIMITE;
-    doc["u_hum"]  = HUM_LIMITE;
+    doc["u_turb"] = TURB_LIMITE;
     doc["boot"]   = bootId;
     doc["seq"]    = rec.seq;
     doc["cached"] = true;
@@ -328,24 +372,24 @@ void callback(char* topic, byte* payload, unsigned int length) {
     client.publish(TOPICO_PUB, ackBuf);
     Serial.printf("[UMBRAL TEMP] Actualizado: %.1f C\n", TEMP_LIMITE);
   }
-  // 2. COMANDO SET_UMBRAL_HUM (Humedad: 20.0 a 95.0 %)
-  else if (strcmp(cmd, "SET_UMBRAL_HUM") == 0) {
+  // 2. COMANDO SET_UMBRAL_TURB (Turbidez: 1.0 a 1000.0 NTU)
+  else if (strcmp(cmd, "SET_UMBRAL_TURB") == 0) {
     if (!(doc["val"].is<float>() || doc["val"].is<double>() || doc["val"].is<int>())) {
       client.publish(TOPICO_PUB, "ERR:INVALID_PARAM");
       return;
     }
-    float nuevoUmbralHum = doc["val"].as<float>();
-    if (isnan(nuevoUmbralHum) || nuevoUmbralHum < 20.0f || nuevoUmbralHum > 95.0f) {
+    float nuevoUmbralTurb = doc["val"].as<float>();
+    if (isnan(nuevoUmbralTurb) || nuevoUmbralTurb < 1.0f || nuevoUmbralTurb > 1000.0f) {
       client.publish(TOPICO_PUB, "ERR:OUT_OF_RANGE");
-      Serial.printf("[UMBRAL HUM] Rechazado fuera de rango (20-95): %.1f\n", nuevoUmbralHum);
+      Serial.printf("[UMBRAL TURB] Rechazado fuera de rango (1-1000): %.1f\n", nuevoUmbralTurb);
       return;
     }
-    HUM_LIMITE = nuevoUmbralHum;
+    TURB_LIMITE = nuevoUmbralTurb;
     evaluarYActualizarLedAlerta();
     char ackBuf[48];
-    snprintf(ackBuf, sizeof(ackBuf), "ACK:SET_UMBRAL_HUM:%.1f", HUM_LIMITE);
+    snprintf(ackBuf, sizeof(ackBuf), "ACK:SET_UMBRAL_TURB:%.1f", TURB_LIMITE);
     client.publish(TOPICO_PUB, ackBuf);
-    Serial.printf("[UMBRAL HUM] Actualizado: %.1f %%\n", HUM_LIMITE);
+    Serial.printf("[UMBRAL TURB] Actualizado: %.1f NTU\n", TURB_LIMITE);
   }
   // 4. COMANDO PING
   else if (strcmp(cmd, "PING") == 0) {
@@ -419,7 +463,13 @@ void setup() {
   uint32_t rnd = (uint32_t)esp_random();
   snprintf(bootId, sizeof(bootId), "%08lX", (unsigned long)rnd);
 
-  dht.begin();
+#if MODO_SIMULACION
+  randomSeed(esp_random());
+  Serial.println("[SENSOR] MODO_SIMULACION activo: temperatura y turbidez simuladas.");
+#else
+  ds18b20.begin();
+  analogSetPinAttenuation(TURB_PIN, ADC_11db);   // Rango ADC hasta ~3.1 V
+#endif
   loadOrProvisionCredentials();
   initFlashBuffer();
 
@@ -457,18 +507,18 @@ void loop() {
   if (now - lastTimer >= targetInterval) {
     lastTimer = now;
 
-    float hum = dht.readHumidity();
-    float temp = dht.readTemperature();
+    float temp = leerTemperaturaAgua();
+    float turb = leerTurbidez();
 
-    if (isnan(hum) || isnan(temp)) {
-      Serial.println("[DHT11] Error al leer sensor.");
+    if (isnan(turb) || isnan(temp)) {
+      Serial.println("[SENSOR] Lectura inválida (DS18B20 o turbidez), se descarta.");
       return;
     }
 
     ultimaTemp = temp;
-    ultimaHum  = hum;
+    ultimaTurb = turb;
 
-    // LED GPIO 2 se enciende exclusivamente ante alerta de temperatura, humedad o ambas
+    // LED GPIO 2 se enciende exclusivamente ante alerta de temperatura, turbidez o ambas
     bool enAlerta = evaluarYActualizarLedAlerta();
     bool estadoFisicoLed = enAlerta;
 
@@ -477,11 +527,11 @@ void loop() {
     if (isOnline) {
       StaticJsonDocument<224> doc;
       doc["temp"]   = round(temp * 10.0f) / 10.0f;
-      doc["hum"]    = round(hum * 10.0f) / 10.0f;
+      doc["turb"]   = round(turb * 10.0f) / 10.0f;
       doc["st"]     = enAlerta ? "alerta" : "normal";
       doc["act"]    = estadoFisicoLed ? 1 : 0;
       doc["u_temp"] = TEMP_LIMITE;
-      doc["u_hum"]  = HUM_LIMITE;
+      doc["u_turb"] = TURB_LIMITE;
       doc["boot"]   = bootId;
       doc["seq"]    = seqCounter;
       doc["cached"] = false;
@@ -492,7 +542,7 @@ void loop() {
       Serial.printf("[PUB] %s\n", payload);
     } else {
       // Solo escribe en Flash NVS cuando no hay conexión (protege desgaste Flash)
-      pushToFlashBuffer(temp, hum, enAlerta, estadoFisicoLed, seqCounter);
+      pushToFlashBuffer(temp, turb, enAlerta, estadoFisicoLed, seqCounter);
     }
   }
 }

@@ -18,11 +18,11 @@ data class TelemetriaEntity(
     val id: Long = 0L,
     val dedupKey: String,
     val temp: Double,
-    val hum: Double,
+    val turb: Double,
     val st: String,
     val actuatorState: Boolean,
     val uTemp: Double,
-    val uHum: Double,
+    val uTurb: Double,
     val receivedAt: Long,
     val espSeq: Long = -1L,
     val isCachedFromEsp: Boolean = false

@@ -24,13 +24,13 @@ class TelemetriaRepository(private val dao: TelemetriaDao) {
             espSeq: Long,
             receivedAt: Long,
             temp: Double,
-            hum: Double,
+            turb: Double,
             st: String
         ): String {
             return if (bootId.isNotBlank() && espSeq >= 0L) {
                 "esp_${bootId.trim()}_$espSeq"
             } else {
-                "rx_${receivedAt}_${temp}_${hum}_${st.trim()}"
+                "rx_${receivedAt}_${temp}_${turb}_${st.trim()}"
             }
         }
     }
@@ -41,7 +41,7 @@ class TelemetriaRepository(private val dao: TelemetriaDao) {
                 LecturaHistorica(
                     id = entity.id,
                     temp = entity.temp,
-                    hum = entity.hum,
+                    turb = entity.turb,
                     st = entity.st,
                     actuatorState = entity.actuatorState,
                     timestamp = entity.receivedAt,
@@ -65,11 +65,11 @@ class TelemetriaRepository(private val dao: TelemetriaDao) {
         bootId: String,
         espSeq: Long,
         temp: Double,
-        hum: Double,
+        turb: Double,
         st: String,
         actuatorState: Boolean,
         uTemp: Double,
-        uHum: Double,
+        uTurb: Double,
         receivedAt: Long,
         isCachedFromEsp: Boolean
     ): Boolean {
@@ -78,18 +78,18 @@ class TelemetriaRepository(private val dao: TelemetriaDao) {
             espSeq = espSeq,
             receivedAt = receivedAt,
             temp = temp,
-            hum = hum,
+            turb = turb,
             st = st
         )
         val rowId = dao.insertTelemetry(
             TelemetriaEntity(
                 dedupKey = dedupKey,
                 temp = temp,
-                hum = hum,
+                turb = turb,
                 st = st,
                 actuatorState = actuatorState,
                 uTemp = uTemp,
-                uHum = uHum,
+                uTurb = uTurb,
                 receivedAt = receivedAt,
                 espSeq = espSeq,
                 isCachedFromEsp = isCachedFromEsp

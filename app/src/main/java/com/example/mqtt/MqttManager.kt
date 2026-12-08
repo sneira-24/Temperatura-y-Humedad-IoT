@@ -55,7 +55,7 @@ object TelemetryProtocol {
     /**
      * Valida estrictamente integridad de trama JSON de telemetría (Criterio 3.1.1.2).
      * Usa Moshi JsonReader en modo estricto (RFC 8259): descarta JSON truncado, corrupto,
-     * sin campos obligatorios `temp`/`hum`, NaN/Infinito o fuera de rango físico coherente.
+     * sin campos obligatorios `temp`/`turb`, NaN/Infinito o fuera de rango físico coherente.
      */
     fun parseValidTelemetry(rawJson: String, nowMillis: Long = System.currentTimeMillis()): ValidTelemetryPacket? {
         val trimmed = rawJson.trim()
@@ -67,13 +67,13 @@ object TelemetryProtocol {
             }
 
             var hasTemp = false
-            var hasHum = false
+            var hasTurb = false
             var temp = Double.NaN
-            var hum = Double.NaN
+            var turb = Double.NaN
             var st = ""
             var actReported: Boolean? = null
             var uTempReported: Double? = null
-            var uHumReported: Double? = null
+            var uTurbReported: Double? = null
             var bootId = ""
             var espSeq = -1L
             var isCached = false
@@ -86,10 +86,10 @@ object TelemetryProtocol {
                         temp = reader.nextDouble()
                         hasTemp = true
                     }
-                    "hum" -> {
+                    "turb" -> {
                         if (reader.peek() != JsonReader.Token.NUMBER) return null
-                        hum = reader.nextDouble()
-                        hasHum = true
+                        turb = reader.nextDouble()
+                        hasTurb = true
                     }
                     "st" -> {
                         if (reader.peek() != JsonReader.Token.STRING) return null
@@ -109,9 +109,9 @@ object TelemetryProtocol {
                             reader.skipValue()
                         }
                     }
-                    "u_hum" -> {
+                    "u_turb" -> {
                         if (reader.peek() == JsonReader.Token.NUMBER) {
-                            uHumReported = reader.nextDouble().takeIf { it.isFinite() }
+                            uTurbReported = reader.nextDouble().takeIf { it.isFinite() }
                         } else {
                             reader.skipValue()
                         }
@@ -143,18 +143,18 @@ object TelemetryProtocol {
             reader.endObject()
             if (reader.peek() != JsonReader.Token.END_DOCUMENT) return null
 
-            if (!hasTemp || !hasHum) return null
-            if (!temp.isFinite() || !hum.isFinite()) return null
-            if (temp < -40.0 || temp > 125.0 || hum < 0.0 || hum > 100.0) return null
+            if (!hasTemp || !hasTurb) return null
+            if (!temp.isFinite() || !turb.isFinite()) return null
+            if (temp < -40.0 || temp > 125.0 || turb < 0.0 || turb > 3000.0) return null
             if (st.isEmpty()) return null
 
             ValidTelemetryPacket(
                 temp = temp,
-                hum = hum,
+                turb = turb,
                 st = st,
                 actuatorState = actReported,
                 uTemp = uTempReported,
-                uHum = uHumReported,
+                uTurb = uTurbReported,
                 bootId = bootId,
                 espSeq = espSeq,
                 isCachedFromEsp = isCached,
@@ -424,16 +424,16 @@ class MqttManager(
         _telemetriaState.update { current ->
             var updatedActuator = current.actuatorState
             var updatedThreshold = current.dynamicThreshold
-            var updatedHumThreshold = current.dynamicHumidityThreshold
+            var updatedTurbThreshold = current.dynamicTurbidityThreshold
 
             if (ackString.contains("ACTUADOR:1")) {
                 updatedActuator = true
             } else if (ackString.contains("ACTUADOR:0")) {
                 updatedActuator = false
-            } else if (ackString.startsWith("ACK:SET_UMBRAL_HUM:")) {
+            } else if (ackString.startsWith("ACK:SET_UMBRAL_TURB:")) {
                 val parts = ackString.split(":")
                 if (parts.size >= 3) {
-                    parts[2].toDoubleOrNull()?.let { updatedHumThreshold = it }
+                    parts[2].toDoubleOrNull()?.let { updatedTurbThreshold = it }
                 }
             } else if (ackString.startsWith("ACK:SET_UMBRAL:") || ackString.startsWith("ACK:SET_UMBRAL_TEMP:")) {
                 val parts = ackString.split(":")
@@ -448,7 +448,7 @@ class MqttManager(
                 isAckError = isError,
                 actuatorState = updatedActuator,
                 dynamicThreshold = updatedThreshold,
-                dynamicHumidityThreshold = updatedHumThreshold,
+                dynamicTurbidityThreshold = updatedTurbThreshold,
                 isEsp32Online = true,
                 lastLivePacketAt = ts,
                 esp32SilenceSeconds = 0L
@@ -471,9 +471,9 @@ class MqttManager(
             if (json.has("u_temp")) {
                 updatedThreshold = json.optDouble("u_temp", current.dynamicThreshold)
             }
-            var updatedHumThreshold = current.dynamicHumidityThreshold
-            if (json.has("u_hum")) {
-                updatedHumThreshold = json.optDouble("u_hum", current.dynamicHumidityThreshold)
+            var updatedTurbThreshold = current.dynamicTurbidityThreshold
+            if (json.has("u_turb")) {
+                updatedTurbThreshold = json.optDouble("u_turb", current.dynamicTurbidityThreshold)
             }
 
             current.copy(
@@ -482,7 +482,7 @@ class MqttManager(
                 isAckError = isError,
                 actuatorState = updatedActuator,
                 dynamicThreshold = updatedThreshold,
-                dynamicHumidityThreshold = updatedHumThreshold,
+                dynamicTurbidityThreshold = updatedTurbThreshold,
                 isEsp32Online = true,
                 lastLivePacketAt = ts,
                 esp32SilenceSeconds = 0L
@@ -509,14 +509,14 @@ class MqttManager(
         _telemetriaState.update { current ->
             current.copy(
                 temp = packet.temp,
-                hum = packet.hum,
+                turb = packet.turb,
                 st = packet.st,
                 timestamp = packet.receivedAt,
                 rawJson = packet.rawJson,
                 totalMensajesRecibidos = current.totalMensajesRecibidos + 1,
                 actuatorState = packet.actuatorState ?: current.actuatorState,
                 dynamicThreshold = packet.uTemp ?: current.dynamicThreshold,
-                dynamicHumidityThreshold = packet.uHum ?: current.dynamicHumidityThreshold,
+                dynamicTurbidityThreshold = packet.uTurb ?: current.dynamicTurbidityThreshold,
                 isEsp32Online = true,
                 lastLivePacketAt = packet.receivedAt,
                 esp32SilenceSeconds = 0L,
@@ -531,11 +531,11 @@ class MqttManager(
      */
     fun restoreCachedReading(
         temp: Double,
-        hum: Double,
+        turb: Double,
         st: String,
         actuatorState: Boolean,
         uTemp: Double,
-        uHum: Double,
+        uTurb: Double,
         originalTimestamp: Long,
         wasEspCached: Boolean
     ) {
@@ -545,12 +545,12 @@ class MqttManager(
             } else {
                 current.copy(
                     temp = temp,
-                    hum = hum,
+                    turb = turb,
                     st = st,
                     timestamp = originalTimestamp,
                     actuatorState = actuatorState,
                     dynamicThreshold = uTemp,
-                    dynamicHumidityThreshold = uHum,
+                    dynamicTurbidityThreshold = uTurb,
                     isShowingCachedData = true,
                     lastPacketWasEspCached = wasEspCached
                 )
@@ -619,9 +619,9 @@ class MqttManager(
         }.toString()
     }
 
-    fun buildHumidityThresholdPayload(threshold: Double): String {
+    fun buildTurbidityThresholdPayload(threshold: Double): String {
         return JSONObject().apply {
-            put("cmd", "SET_UMBRAL_HUM")
+            put("cmd", "SET_UMBRAL_TURB")
             put("val", threshold)
         }.toString()
     }
@@ -667,16 +667,16 @@ class MqttManager(
     /**
      * Publica mensaje simulado de telemetría (para pruebas en emulador sin placa física)
      */
-    fun publishTestMessage(temp: Double, hum: Double, st: String, actuator: Boolean = false) {
+    fun publishTestMessage(temp: Double, turb: Double, st: String, actuator: Boolean = false) {
         scope.launch(Dispatchers.IO) {
             try {
                 val jsonObject = JSONObject().apply {
                     put("temp", temp)
-                    put("hum", hum)
+                    put("turb", turb)
                     put("st", st)
                     put("act", if (actuator) 1 else 0)
                     put("u_temp", _telemetriaState.value.dynamicThreshold)
-                    put("u_hum", _telemetriaState.value.dynamicHumidityThreshold)
+                    put("u_turb", _telemetriaState.value.dynamicTurbidityThreshold)
                 }
                 val payloadString = jsonObject.toString()
                 val message = MqttMessage(payloadString.toByteArray(Charsets.UTF_8)).apply {

@@ -106,11 +106,11 @@ class TelemetriaViewModel(application: Application) : AndroidViewModel(applicati
             if (latest != null) {
                 mqttManager.restoreCachedReading(
                     temp = latest.temp,
-                    hum = latest.hum,
+                    turb = latest.turb,
                     st = latest.st,
                     actuatorState = latest.actuatorState,
                     uTemp = latest.uTemp,
-                    uHum = latest.uHum,
+                    uTurb = latest.uTurb,
                     originalTimestamp = latest.receivedAt,
                     wasEspCached = latest.isCachedFromEsp
                 )
@@ -127,11 +127,11 @@ class TelemetriaViewModel(application: Application) : AndroidViewModel(applicati
                     bootId = packet.bootId,
                     espSeq = packet.espSeq,
                     temp = packet.temp,
-                    hum = packet.hum,
+                    turb = packet.turb,
                     st = packet.st,
                     actuatorState = packet.actuatorState ?: mqttManager.telemetriaState.value.actuatorState,
                     uTemp = packet.uTemp ?: mqttManager.telemetriaState.value.dynamicThreshold,
-                    uHum = packet.uHum ?: mqttManager.telemetriaState.value.dynamicHumidityThreshold,
+                    uTurb = packet.uTurb ?: mqttManager.telemetriaState.value.dynamicTurbidityThreshold,
                     receivedAt = packet.receivedAt,
                     isCachedFromEsp = packet.isCachedFromEsp
                 )
@@ -182,14 +182,14 @@ class TelemetriaViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     /**
-     * Envía el umbral de humedad sin recortar localmente para validación en firmware (20..95%).
+     * Envía el umbral de turbidez sin recortar localmente para validación en firmware (1..1000 NTU).
      */
-    fun sendHumidityThresholdCommand(threshold: Double) {
-        val payload = mqttManager.buildHumidityThresholdPayload(threshold = threshold)
+    fun sendTurbidityThresholdCommand(threshold: Double) {
+        val payload = mqttManager.buildTurbidityThresholdPayload(threshold = threshold)
         sendOrQueueCommand(
-            cmdName = "SET_UMBRAL_HUM:$threshold",
+            cmdName = "SET_UMBRAL_TURB:$threshold",
             payload = payload,
-            sendingLabel = "Enviando umbral Hum ${threshold}%..."
+            sendingLabel = "Enviando umbral Turb ${threshold} NTU..."
         )
     }
 
@@ -336,22 +336,22 @@ class TelemetriaViewModel(application: Application) : AndroidViewModel(applicati
 
     fun sendTestNormal() {
         val temp = 22.0 + Random.nextDouble(1.0, 5.0)
-        val hum = 55.0 + Random.nextDouble(1.0, 10.0)
+        val turb = 10.0 + Random.nextDouble(1.0, 15.0)
         val roundedTemp = Math.round(temp * 10.0) / 10.0
-        val roundedHum = Math.round(hum * 10.0) / 10.0
-        mqttManager.publishTestMessage(roundedTemp, roundedHum, "normal", false)
+        val roundedTurb = Math.round(turb * 10.0) / 10.0
+        mqttManager.publishTestMessage(roundedTemp, roundedTurb, "normal", false)
     }
 
     fun sendTestAlerta() {
         val alertType = Random.nextInt(3)
-        val (temp, hum) = when (alertType) {
-            0 -> Pair(41.5 + Random.nextDouble(0.5, 4.0), 65.0)
-            1 -> Pair(26.0, 83.0 + Random.nextDouble(1.0, 8.0))
-            else -> Pair(42.0 + Random.nextDouble(1.0, 3.0), 85.0 + Random.nextDouble(1.0, 5.0))
+        val (temp, turb) = when (alertType) {
+            0 -> Pair(41.5 + Random.nextDouble(0.5, 4.0), 18.0)
+            1 -> Pair(26.0, 60.0 + Random.nextDouble(1.0, 30.0))
+            else -> Pair(42.0 + Random.nextDouble(1.0, 3.0), 70.0 + Random.nextDouble(1.0, 30.0))
         }
         val roundedTemp = Math.round(temp * 10.0) / 10.0
-        val roundedHum = Math.round(hum * 10.0) / 10.0
-        mqttManager.publishTestMessage(roundedTemp, roundedHum, "alerta", true)
+        val roundedTurb = Math.round(turb * 10.0) / 10.0
+        mqttManager.publishTestMessage(roundedTemp, roundedTurb, "alerta", true)
     }
 
     fun toggleAutoSimulation() {

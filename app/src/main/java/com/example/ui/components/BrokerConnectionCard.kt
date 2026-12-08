@@ -151,7 +151,7 @@ fun BrokerConnectionCard(
 
                     DetailRow(
                         label = "Hardware:",
-                        value = "ESP32 (DHT11: GPIO 4 | LED: GPIO 2)"
+                        value = "ESP32 (DS18B20: GPIO 4 | Turbidez: GPIO 34 | LED: GPIO 2)"
                     )
                     DetailRow(
                         label = "Enlace ESP32:",
